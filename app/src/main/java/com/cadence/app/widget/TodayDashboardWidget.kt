@@ -2,6 +2,7 @@ package com.cadence.app.widget
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -13,9 +14,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
+import androidx.glance.Image
+import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
@@ -32,16 +36,19 @@ import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
+import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import com.cadence.app.CadenceApp
 import com.cadence.app.CadenceContainer
+import com.cadence.app.R
 import com.cadence.app.domain.GlobalSettings
 import com.cadence.app.domain.formatDurationShort
 import com.cadence.app.ui.MainActivity
@@ -53,8 +60,9 @@ class TodayDashboardWidgetReceiver : GlanceAppWidgetReceiver() {
 private data class WidgetAppRow(
     val packageName: String,
     val label: String,
-    val detailText: String,
-    val isLocked: Boolean
+    val metaText: String,
+    val isLocked: Boolean,
+    val iconBitmap: Bitmap?
 )
 
 private data class TodayWidgetSnapshot(
@@ -66,7 +74,7 @@ private data class TodayWidgetSnapshot(
 class TodayDashboardWidget : GlanceAppWidget() {
 
     override val sizeMode = SizeMode.Responsive(
-        setOf(COMPACT_SIZE, TALL_SIZE)
+        setOf(SQUARE_SIZE, WIDE_SIZE, TALL_SIZE)
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -84,8 +92,6 @@ class TodayDashboardWidget : GlanceAppWidget() {
         }
 
         provideContent {
-            // Live reactive collection inside provideContent so tapping Focus on the widget
-            // OR toggling inside Cadence updates color & lock statuses instantaneously!
             val settings by (container?.settingsStore?.settingsFlow?.collectAsState(initial = initialSettings)
                 ?: remember { mutableStateOf(initialSettings) })
             val revision by (container?.engineRevision?.collectAsState()
@@ -112,7 +118,6 @@ class TodayDashboardWidget : GlanceAppWidget() {
                     totalOpens = snapshot.totalOpens,
                     isFocusActive = isFocusActive,
                     focusRemainingSec = focusRemainingSec,
-                    focusDefaultDurationMin = settings.focusDefaultDurationMin,
                     rows = snapshot.rows
                 )
             }
@@ -133,16 +138,16 @@ class TodayDashboardWidget : GlanceAppWidget() {
         }
         val usageMap = todaySummary.appStats.associateBy { it.packageName }
 
+        // Modelled after Digital Wellbeing: show top used apps today (pinned apps first),
+        // complete with real app icons, durations, and clear per-app open counts.
         val rows = ArrayList<WidgetAppRow>(4)
         val seen = HashSet<String>()
-        val rules = container.database.appRuleDao().getAll()
-            .filter { it.isEnabled }
-            .sortedWith(
-                compareByDescending<com.cadence.app.data.db.AppRuleEntity> { it.pinToWidget }
-                    .thenByDescending { usageMap[it.packageName]?.totalForegroundSec ?: 0 }
-            )
 
-        for (rule in rules) {
+        val pinnedRules = container.database.appRuleDao().getAll()
+            .filter { it.isEnabled && it.pinToWidget }
+            .sortedByDescending { usageMap[it.packageName]?.totalForegroundSec ?: 0 }
+
+        for (rule in pinnedRules) {
             if (rows.size >= 4) break
             seen.add(rule.packageName)
             val usedSec = maxOf(
@@ -154,18 +159,14 @@ class TodayDashboardWidget : GlanceAppWidget() {
                 usageMap[rule.packageName]?.launchCount ?: 0
             )
             val status = container.sessionEngine.evaluateLockStatus(rule.packageName)
-            val detail = when {
-                status.isLocked -> "${formatDurationShort(usedSec)} · Locked"
-                rule.dailyLimitSec != null -> "${formatDurationShort(usedSec)} / ${formatDurationShort(rule.dailyLimitSec)}"
-                opens > 0 -> "${formatDurationShort(usedSec)} · ${opens}×"
-                else -> formatDurationShort(usedSec)
-            }
+            val meta = formatAppMeta(usedSec, opens, status.isLocked)
             rows.add(
                 WidgetAppRow(
                     packageName = rule.packageName,
                     label = container.installedApps.getAppLabel(rule.packageName),
-                    detailText = detail,
-                    isLocked = status.isLocked
+                    metaText = meta,
+                    isLocked = status.isLocked,
+                    iconBitmap = container.installedApps.loadWidgetIconBitmap(rule.packageName)
                 )
             )
         }
@@ -173,22 +174,22 @@ class TodayDashboardWidget : GlanceAppWidget() {
         for (stat in todaySummary.appStats) {
             if (rows.size >= 4) break
             if (!seen.add(stat.packageName)) continue
+            val usedSec = maxOf(
+                stat.totalForegroundSec,
+                container.sessionEngine.getDailyUsage(stat.packageName).totalForegroundSec
+            )
             val opens = maxOf(
                 stat.launchCount,
                 container.sessionEngine.getDailyUsage(stat.packageName).openCount
             )
             val status = container.sessionEngine.evaluateLockStatus(stat.packageName)
-            val detail = when {
-                status.isLocked -> "${formatDurationShort(stat.totalForegroundSec)} · Locked"
-                opens > 0 -> "${formatDurationShort(stat.totalForegroundSec)} · ${opens}×"
-                else -> formatDurationShort(stat.totalForegroundSec)
-            }
             rows.add(
                 WidgetAppRow(
                     packageName = stat.packageName,
                     label = stat.label,
-                    detailText = detail,
-                    isLocked = status.isLocked
+                    metaText = formatAppMeta(usedSec, opens, status.isLocked),
+                    isLocked = status.isLocked,
+                    iconBitmap = container.installedApps.loadWidgetIconBitmap(stat.packageName)
                 )
             )
         }
@@ -200,8 +201,18 @@ class TodayDashboardWidget : GlanceAppWidget() {
         )
     }
 
+    private fun formatAppMeta(usedSec: Int, opens: Int, isLocked: Boolean): String {
+        val dur = formatDurationShort(usedSec)
+        return when {
+            isLocked -> "$dur · Locked"
+            opens > 0 -> "$dur · $opens ${if (opens == 1) "open" else "opens"}"
+            else -> dur
+        }
+    }
+
     companion object {
-        private val COMPACT_SIZE = DpSize(240.dp, 120.dp)
+        private val SQUARE_SIZE = DpSize(150.dp, 120.dp)
+        private val WIDE_SIZE = DpSize(240.dp, 120.dp)
         private val TALL_SIZE = DpSize(240.dp, 240.dp)
     }
 }
@@ -213,18 +224,18 @@ private fun TodayDashboardContent(
     totalOpens: Int,
     isFocusActive: Boolean,
     focusRemainingSec: Int?,
-    focusDefaultDurationMin: Int,
     rows: List<WidgetAppRow>
 ) {
-    // 4x2 slots (~165-215dp tall) show 3 spacious rows with zero clipping; 4x3+ (>= 235dp) shows 4 rows
-    val isTall = LocalSize.current.height >= 235.dp
+    val size = LocalSize.current
+    val isWide = size.width >= 215.dp
+    val isTall = size.height >= 235.dp
     val visibleRows = rows.take(if (isTall) 4 else 3)
 
     val openHomeIntent = Intent(context, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
     }
 
-    // Whole widget shifts dramatically into Focus Indigo when Focus mode is active
+    // Whole widget shifts into Focus Indigo when Focus mode is active
     val cardBg = if (isFocusActive) {
         ColorProvider(day = Color(0xFF3330B8), night = Color(0xFF3B38C9))
     } else {
@@ -239,11 +250,6 @@ private fun TodayDashboardContent(
         ColorProvider(day = Color(0xFFDADDFD), night = Color(0xFFDADDFD))
     } else {
         ColorProvider(day = Color(0xFF61646F), night = Color(0xFF949AB0))
-    }
-    val dividerColor = if (isFocusActive) {
-        ColorProvider(day = Color(0x33FFFFFF), night = Color(0x33FFFFFF))
-    } else {
-        ColorProvider(day = Color(0x1816181D), night = Color(0x22FFFFFF))
     }
     val focusBtnBg = if (isFocusActive) {
         ColorProvider(day = Color.White, night = Color.White)
@@ -261,94 +267,142 @@ private fun TodayDashboardContent(
         ColorProvider(day = Color(0xFFE11D48), night = Color(0xFFFB7185))
     }
 
-    Column(
+    // Digital Wellbeing-style per-app vertical bar palette (matches Home donut ring)
+    val barColors = if (isFocusActive) {
+        listOf(
+            ColorProvider(day = Color(0xFFA5B4FC), night = Color(0xFFA5B4FC)),
+            ColorProvider(day = Color(0xFF5EEAD4), night = Color(0xFF5EEAD4)),
+            ColorProvider(day = Color(0xFFFCD34D), night = Color(0xFFFCD34D)),
+            ColorProvider(day = Color(0xFFFDA4AF), night = Color(0xFFFDA4AF))
+        )
+    } else {
+        listOf(
+            ColorProvider(day = Color(0xFF4F46E5), night = Color(0xFF818CF8)),
+            ColorProvider(day = Color(0xFF0F9D85), night = Color(0xFF34D399)),
+            ColorProvider(day = Color(0xFFD97706), night = Color(0xFFFBBF24)),
+            ColorProvider(day = Color(0xFFE11D48), night = Color(0xFFFB7185))
+        )
+    }
+
+    val opensLabel = "$totalOpens app ${if (totalOpens == 1) "open" else "opens"}"
+
+    if (!isWide) {
+        // Compact 2x2 Digital Wellbeing-style card: Screen time + app opens + Focus button
+        Column(
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .cornerRadius(24.dp)
+                .background(cardBg)
+                .clickable(actionStartActivity(openHomeIntent))
+                .padding(16.dp)
+        ) {
+            Text(
+                text = if (isFocusActive) "Focus active" else "Screen time",
+                style = TextStyle(color = subFg, fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                maxLines = 1
+            )
+            Spacer(modifier = GlanceModifier.height(4.dp))
+            Text(
+                text = formatDurationShort(totalTodaySec),
+                style = TextStyle(color = titleFg, fontSize = 28.sp, fontWeight = FontWeight.Bold),
+                maxLines = 1
+            )
+            Text(
+                text = if (isFocusActive && focusRemainingSec != null) {
+                    "${formatDurationShort(focusRemainingSec)} left"
+                } else {
+                    opensLabel
+                },
+                style = TextStyle(color = subFg, fontSize = 12.sp),
+                maxLines = 1
+            )
+
+            Spacer(modifier = GlanceModifier.defaultWeight())
+
+            FocusActionButton(
+                isFocusActive = isFocusActive,
+                bg = focusBtnBg,
+                fg = focusBtnFg,
+                modifier = GlanceModifier.fillMaxWidth()
+            )
+        }
+        return
+    }
+
+    // Iconic 4x2 / 4x3 Digital Wellbeing two-column Screen Time layout:
+    // Left: Screen time total + explicit "X app opens" + clean 1-tap Focus button
+    // Right: Top 3 (or 4) apps with color indicator bar, real app icon, name, and time · opens
+    Row(
         modifier = GlanceModifier
             .fillMaxSize()
             .cornerRadius(24.dp)
             .background(cardBg)
             .clickable(actionStartActivity(openHomeIntent))
-            .padding(horizontal = 18.dp, vertical = 14.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        // Editorial Top Row: Big Screen Time + Clear 1-tap Focus Toggle (no extra bubbles)
-        Row(
-            modifier = GlanceModifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+        // Left Column: Screen time summary + Focus control
+        Column(
+            modifier = GlanceModifier
+                .width(126.dp)
+                .fillMaxHeight()
         ) {
-            Column(modifier = GlanceModifier.defaultWeight()) {
-                val eyebrow = when {
-                    isFocusActive && focusRemainingSec != null ->
-                        "FOCUS ACTIVE · ${formatDurationShort(focusRemainingSec).uppercase()} LEFT"
-                    isFocusActive -> "FOCUS ACTIVE"
-                    totalOpens > 0 -> "TODAY · $totalOpens OPENS"
-                    else -> "CADENCE TODAY"
-                }
-                Text(
-                    text = eyebrow,
-                    style = TextStyle(
-                        color = subFg,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    maxLines = 1
-                )
-                Text(
-                    text = formatDurationShort(totalTodaySec),
-                    style = TextStyle(
-                        color = titleFg,
-                        fontSize = if (isTall) 32.sp else 28.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    maxLines = 1
-                )
-            }
+            Text(
+                text = if (isFocusActive) "Focus active" else "Screen time",
+                style = TextStyle(
+                    color = subFg,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                maxLines = 1
+            )
+            Spacer(modifier = GlanceModifier.height(2.dp))
+            Text(
+                text = formatDurationShort(totalTodaySec),
+                style = TextStyle(
+                    color = titleFg,
+                    fontSize = if (isTall) 30.sp else 27.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                maxLines = 1
+            )
+            Spacer(modifier = GlanceModifier.height(2.dp))
+            Text(
+                text = if (isFocusActive && focusRemainingSec != null) {
+                    "${formatDurationShort(focusRemainingSec)} left"
+                } else {
+                    opensLabel
+                },
+                style = TextStyle(color = subFg, fontSize = 12.sp),
+                maxLines = 1
+            )
 
-            Box(
-                modifier = GlanceModifier
-                    .cornerRadius(14.dp)
-                    .background(focusBtnBg)
-                    .clickable(actionRunCallback<ToggleLockNowAction>())
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                val btnLabel = when {
-                    isFocusActive -> "End"
-                    focusDefaultDurationMin > 0 -> "Focus · ${formatDurationShort(focusDefaultDurationMin * 60)}"
-                    else -> "Focus"
-                }
-                Text(
-                    text = btnLabel,
-                    style = TextStyle(
-                        color = focusBtnFg,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    maxLines = 1
-                )
-            }
+            Spacer(modifier = GlanceModifier.defaultWeight())
+
+            FocusActionButton(
+                isFocusActive = isFocusActive,
+                bg = focusBtnBg,
+                fg = focusBtnFg,
+                modifier = GlanceModifier.fillMaxWidth()
+            )
         }
 
-        Spacer(modifier = GlanceModifier.height(10.dp))
+        Spacer(modifier = GlanceModifier.width(14.dp))
 
-        // Crisp hairline divider
-        Box(
+        // Right Column: Top Apps with Digital Wellbeing color bar + real app icon + time & opens
+        Column(
             modifier = GlanceModifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(dividerColor)
-        ) {}
-
-        Spacer(modifier = GlanceModifier.defaultWeight())
-
-        // Clean Typographic Top-App Rows (zero badge bubbles)
-        if (visibleRows.isEmpty()) {
-            Text(
-                text = "Tap to open Cadence",
-                style = TextStyle(color = subFg, fontSize = 14.sp)
-            )
-            Spacer(modifier = GlanceModifier.defaultWeight())
-        } else {
-            Column(modifier = GlanceModifier.fillMaxWidth()) {
-                visibleRows.forEach { row ->
+                .defaultWeight()
+                .fillMaxHeight(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (visibleRows.isEmpty()) {
+                Text(
+                    text = "No usage yet today",
+                    style = TextStyle(color = subFg, fontSize = 13.sp)
+                )
+            } else {
+                visibleRows.forEachIndexed { idx, row ->
                     val editIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                         putExtra(MainActivity.EXTRA_EDIT_PACKAGE, row.packageName)
@@ -357,33 +411,87 @@ private fun TodayDashboardContent(
                         modifier = GlanceModifier
                             .fillMaxWidth()
                             .clickable(actionStartActivity(editIntent))
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = if (isTall) 5.dp else 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = row.label,
-                            style = TextStyle(
-                                color = titleFg,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            maxLines = 1,
-                            modifier = GlanceModifier.defaultWeight()
-                        )
-                        Spacer(modifier = GlanceModifier.width(10.dp))
-                        Text(
-                            text = row.detailText,
-                            style = TextStyle(
-                                color = if (row.isLocked) lockedFg else subFg,
-                                fontSize = 14.sp,
-                                fontWeight = if (row.isLocked) FontWeight.Bold else FontWeight.Normal
-                            ),
-                            maxLines = 1
-                        )
+                        // Signature Digital Wellbeing colored indicator bar
+                        Box(
+                            modifier = GlanceModifier
+                                .width(3.dp)
+                                .height(26.dp)
+                                .cornerRadius(2.dp)
+                                .background(barColors[idx % barColors.size])
+                        ) {}
+
+                        Spacer(modifier = GlanceModifier.width(8.dp))
+
+                        if (row.iconBitmap != null && !row.iconBitmap.isRecycled) {
+                            Image(
+                                provider = ImageProvider(row.iconBitmap),
+                                contentDescription = row.label,
+                                modifier = GlanceModifier.size(24.dp)
+                            )
+                            Spacer(modifier = GlanceModifier.width(8.dp))
+                        }
+
+                        Column(modifier = GlanceModifier.defaultWeight()) {
+                            Text(
+                                text = row.label,
+                                style = TextStyle(
+                                    color = titleFg,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = row.metaText,
+                                style = TextStyle(
+                                    color = if (row.isLocked) lockedFg else subFg,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (row.isLocked) FontWeight.Bold else FontWeight.Normal
+                                ),
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
-            Spacer(modifier = GlanceModifier.defaultWeight())
         }
+    }
+}
+
+@Composable
+private fun FocusActionButton(
+    isFocusActive: Boolean,
+    bg: androidx.glance.unit.ColorProvider,
+    fg: androidx.glance.unit.ColorProvider,
+    modifier: GlanceModifier = GlanceModifier
+) {
+    Row(
+        modifier = modifier
+            .cornerRadius(12.dp)
+            .background(bg)
+            .clickable(actionRunCallback<ToggleLockNowAction>())
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Image(
+            provider = ImageProvider(R.drawable.ic_cadence_lock),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(fg),
+            modifier = GlanceModifier.size(14.dp)
+        )
+        Spacer(modifier = GlanceModifier.width(6.dp))
+        Text(
+            text = if (isFocusActive) "End" else "Focus",
+            style = TextStyle(
+                color = fg,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            maxLines = 1
+        )
     }
 }

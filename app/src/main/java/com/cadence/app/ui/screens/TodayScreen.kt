@@ -331,7 +331,6 @@ fun TodayScreen(
                     focusEnabled = settings.lockNowActive,
                     focusUntilEpochMs = settings.lockNowUntilEpochMs,
                     focusStartedAtEpochMs = settings.lockNowStartedAtEpochMs,
-                    defaultDurationMin = settings.focusDefaultDurationMin,
                     allowlistMode = settings.lockNowAllowlistMode,
                     allowedCount = settings.lockNowAllowedPackages.size,
                     blockedCount = blockedCount,
@@ -414,7 +413,6 @@ private fun FocusLockCard(
     focusEnabled: Boolean,
     focusUntilEpochMs: Long?,
     focusStartedAtEpochMs: Long?,
-    defaultDurationMin: Int,
     allowlistMode: Boolean,
     allowedCount: Int,
     blockedCount: Int,
@@ -456,13 +454,8 @@ private fun FocusLockCard(
     )
     val shape = RoundedCornerShape(20.dp)
 
-    val durationText = if (defaultDurationMin > 0) {
-        formatDurationShort(defaultDurationMin * 60)
-    } else {
-        "Until off"
-    }
     val scopeDesc = if (allowlistMode) {
-        if (allowedCount == 0) "Deep Focus" else "Allow $allowedCount app${if (allowedCount == 1) "" else "s"}"
+        if (allowedCount == 0) "Deep Focus · essentials only" else "Allow $allowedCount app${if (allowedCount == 1) "" else "s"}"
     } else {
         if (blockedCount == 0) "Tap to configure" else "Lock $blockedCount app${if (blockedCount == 1) "" else "s"}"
     }
@@ -498,8 +491,8 @@ private fun FocusLockCard(
                 val sub = when {
                     focusActive && remSec == null -> "Until off · $scopeDesc"
                     focusActive -> scopeDesc
-                    blockedCount == 0 && !allowlistMode -> "Tap to choose apps & timer"
-                    else -> "$durationText · $scopeDesc"
+                    blockedCount == 0 && !allowlistMode -> "Tap to choose apps"
+                    else -> scopeDesc
                 }
                 Text(
                     text = sub,

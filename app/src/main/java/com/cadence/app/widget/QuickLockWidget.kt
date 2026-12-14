@@ -64,8 +64,6 @@ class QuickLockWidget : GlanceAppWidget() {
         val initialRulesCount = if (container != null) loadManagedCount(container) else 0
 
         provideContent {
-            // Collect live settings & revision inside provideContent so every tap or in-app toggle
-            // recomposes the widget instantaneously instead of waiting for SessionWorker timeout.
             val settings by (container?.settingsStore?.settingsFlow?.collectAsState(initial = initialSettings)
                 ?: remember { androidx.compose.runtime.mutableStateOf(initialSettings) })
             val revision by (container?.engineRevision?.collectAsState()
@@ -95,7 +93,6 @@ class QuickLockWidget : GlanceAppWidget() {
                     context = context,
                     isLocked = isLocked,
                     remainingSec = remainingSec,
-                    defaultDurationMin = settings.focusDefaultDurationMin,
                     allowlistMode = settings.lockNowAllowlistMode,
                     allowedCount = settings.lockNowAllowedPackages.size,
                     blockedCount = blockedCount
@@ -124,7 +121,6 @@ private fun QuickLockContent(
     context: Context,
     isLocked: Boolean,
     remainingSec: Int?,
-    defaultDurationMin: Int,
     allowlistMode: Boolean,
     allowedCount: Int,
     blockedCount: Int
@@ -137,7 +133,6 @@ private fun QuickLockContent(
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
     }
 
-    // Dramatic full-widget color shift when Focus mode is active
     val bgColor = if (isLocked) {
         ColorProvider(day = Color(0xFF3B38C9), night = Color(0xFF433FD8))
     } else {
@@ -164,22 +159,17 @@ private fun QuickLockContent(
         ColorProvider(day = Color.White, night = Color.White)
     }
 
-    val durationText = if (defaultDurationMin > 0) {
-        formatDurationShort(defaultDurationMin * 60)
-    } else {
-        "Until off"
-    }
     val scopeText = if (allowlistMode) {
-        if (allowedCount == 0) "Deep Focus" else "Allow $allowedCount"
+        if (allowedCount == 0) "Deep Focus" else "Allow $allowedCount app${if (allowedCount == 1) "" else "s"}"
     } else {
         "$blockedCount app${if (blockedCount == 1) "" else "s"}"
     }
 
     val subtitle = when {
         isLocked && remainingSec != null -> "${formatDurationShort(remainingSec)} left · $scopeText"
-        isLocked -> "Until off · $scopeText"
-        !allowlistMode && blockedCount == 0 -> "Tap to configure"
-        else -> "$durationText · $scopeText"
+        isLocked -> "Active · $scopeText"
+        !allowlistMode && blockedCount == 0 -> "Tap to choose apps"
+        else -> scopeText
     }
 
     Column(
@@ -192,9 +182,8 @@ private fun QuickLockContent(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (isTall) {
-            // Spacious editorial 4x2 Focus card (no bubble strips)
             Text(
-                text = if (isLocked) "FOCUS ACTIVE" else "CADENCE FOCUS",
+                text = if (isLocked) "FOCUS ACTIVE" else "CADENCE",
                 style = TextStyle(
                     color = subFg,
                     fontSize = 11.sp,
@@ -206,19 +195,19 @@ private fun QuickLockContent(
             Text(
                 text = when {
                     isLocked && remainingSec != null -> "${formatDurationShort(remainingSec)} left"
-                    isLocked -> "Active"
-                    else -> durationText
+                    isLocked -> "Focus on"
+                    else -> "Focus"
                 },
                 style = TextStyle(
                     color = titleFg,
-                    fontSize = 28.sp,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Bold
                 ),
                 maxLines = 1
             )
             Text(
-                text = if (!allowlistMode && blockedCount == 0) "Tap to choose apps in Cadence" else scopeText,
-                style = TextStyle(color = subFg, fontSize = 14.sp),
+                text = if (!allowlistMode && blockedCount == 0) "Tap to configure in Cadence" else scopeText,
+                style = TextStyle(color = subFg, fontSize = 13.sp),
                 maxLines = 1
             )
 
@@ -244,7 +233,6 @@ private fun QuickLockContent(
                 )
             }
         } else if (isWide) {
-            // Crisp single-bar 4x1 Focus widget
             Row(
                 modifier = GlanceModifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -289,7 +277,6 @@ private fun QuickLockContent(
                 }
             }
         } else {
-            // Clean compact 2x1 Focus toggle
             Row(
                 modifier = GlanceModifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -308,7 +295,7 @@ private fun QuickLockContent(
                         text = when {
                             isLocked && remainingSec != null -> formatDurationShort(remainingSec)
                             isLocked -> "On"
-                            else -> durationText
+                            else -> "Off"
                         },
                         style = TextStyle(color = subFg, fontSize = 12.sp),
                         maxLines = 1

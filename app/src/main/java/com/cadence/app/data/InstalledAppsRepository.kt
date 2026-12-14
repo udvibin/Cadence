@@ -3,6 +3,7 @@ package com.cadence.app.data
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
@@ -18,6 +19,7 @@ class InstalledAppsRepository(private val context: Context) {
     private val labelCache = LruCache<String, String>(200)
     private val iconCache = LruCache<String, Drawable>(100)
     private val bitmapCache = LruCache<String, ImageBitmap>(120)
+    private val widgetBitmapCache = LruCache<String, Bitmap>(24)
 
     @Volatile
     private var cachedApps: List<InstalledAppInfo>? = null
@@ -100,6 +102,21 @@ class InstalledAppsRepository(private val context: Context) {
         }
     }
 
+    suspend fun loadWidgetIconBitmap(packageName: String): Bitmap? {
+        widgetBitmapCache.get(packageName)?.takeIf { !it.isRecycled }?.let { return it }
+        return withContext(Dispatchers.IO) {
+            widgetBitmapCache.get(packageName)?.takeIf { !it.isRecycled }?.let { return@withContext it }
+            val bmp = runCatching {
+                val drawable = getAppIcon(packageName) ?: return@runCatching null
+                drawable.toBitmap(width = WIDGET_ICON_PX, height = WIDGET_ICON_PX)
+            }.getOrNull()
+            if (bmp != null) {
+                widgetBitmapCache.put(packageName, bmp)
+            }
+            bmp
+        }
+    }
+
     suspend fun prefetchIcons(packageNames: Collection<String>) {
         if (packageNames.isEmpty()) return
         withContext(Dispatchers.IO) {
@@ -125,5 +142,6 @@ class InstalledAppsRepository(private val context: Context) {
 
     companion object {
         private const val ICON_PX = 96
+        private const val WIDGET_ICON_PX = 64
     }
 }

@@ -32,7 +32,7 @@
             android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="25m · Deep Focus"
+            android:text="Deep Focus"
             android:textColor="@color/widget_preview_sub"
             android:textSize="13sp" />
     </LinearLayout>
