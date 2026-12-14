@@ -1,0 +1,301 @@
+package com.cadence.app
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import com.cadence.app.data.BackupManager
+import com.cadence.app.data.InstalledAppsRepository
+import com.cadence.app.data.ScreenTimeRepository
+import com.cadence.app.data.db.AppRuntimeStateEntity
+import com.cadence.app.data.db.CadenceDatabase
+import com.cadence.app.data.db.DailyUsageEntity
+import com.cadence.app.data.prefs.CadenceSettingsStore
+import com.cadence.app.domain.AppLockStatus
+import com.cadence.app.domain.EngineCallback
+import com.cadence.app.domain.EngineClock
+import com.cadence.app.domain.GlobalSettings
+import com.cadence.app.domain.ReminderMode
+import com.cadence.app.domain.ScheduleEvaluator
+import com.cadence.app.domain.SessionEngine
+import com.cadence.app.domain.TimerScheduler
+import com.cadence.app.service.AlarmScheduler
+import com.cadence.app.service.CadenceAccessibilityService
+import com.cadence.app.service.LockNowTileService
+import com.cadence.app.service.ReminderManager
+import com.cadence.app.service.WeeklySummaryWorker
+import com.cadence.app.widget.WidgetUpdater
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+class CadenceContainer(private val appContext: Context) {
+
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val database = CadenceDatabase.build(appContext)
+    val settingsStore = CadenceSettingsStore(appContext)
+    val installedApps = InstalledAppsRepository(appContext)
+    val screenTime = ScreenTimeRepository(appContext, installedApps)
+    val reminderManager = ReminderManager(appContext)
+    val alarmScheduler = AlarmScheduler(appContext)
+    val backupManager = BackupManager(database, settingsStore)
+
+    private val _engineRevision = MutableStateFlow(0L)
+    val engineRevision: StateFlow<Long> = _engineRevision.asStateFlow()
+
+    @Volatile
+    var currentSettingsSnapshot: GlobalSettings = GlobalSettings()
+        private set
+
+    private val hydratedDeferred = CompletableDeferred<Unit>()
+    @Volatile
+    private var hydrationStarted = false
+
+    private val androidClock = object : EngineClock {
+        override fun elapsedRealtimeMs(): Long = SystemClock.elapsedRealtime()
+        override fun epochMs(): Long = System.currentTimeMillis()
+    }
+
+    private val handlerScheduler = object : TimerScheduler {
+        private val handler = Handler(Looper.getMainLooper())
+        private var currentRunnable: Runnable? = null
+
+        override fun schedule(delayMs: Long, task: () -> Unit) {
+            cancel()
+            val r = Runnable {
+                currentRunnable = null
+                task()
+            }
+            currentRunnable = r
+            handler.postDelayed(r, delayMs)
+        }
+
+        override fun cancel() {
+            currentRunnable?.let { handler.removeCallbacks(it) }
+            currentRunnable = null
+        }
+    }
+
+    val sessionEngine: SessionEngine = SessionEngine(
+        clock = androidClock,
+        scheduler = handlerScheduler,
+        callback = object : EngineCallback {
+            override fun onEnforceLock(packageName: String, status: AppLockStatus) {
+                reminderManager.clearReminder(packageName)
+                reminderManager.vibrateLockConfirmation()
+                val service = CadenceAccessibilityService.current()
+                if (service != null) {
+                    service.launchBlockScreen(packageName, status)
+                }
+                bumpStateAndWidgets()
+            }
+
+            override fun onTriggerReminder(
+                packageName: String,
+                remainingSec: Int,
+                isDailyLimit: Boolean,
+                mode: ReminderMode,
+                isFinalWarning: Boolean
+            ) {
+                val label = installedApps.getAppLabel(packageName)
+                reminderManager.triggerPreExpiryReminder(
+                    packageName = packageName,
+                    appLabel = label,
+                    remainingSec = remainingSec,
+                    isDailyLimit = isDailyLimit,
+                    mode = mode,
+                    isFinalWarning = isFinalWarning
+                )
+            }
+
+            override fun onClearReminder(packageName: String) {
+                reminderManager.clearReminder(packageName)
+            }
+
+            override fun onPersistUsage(entity: DailyUsageEntity) {
+                scope.launch { database.dailyUsageDao().upsert(entity) }
+            }
+
+            override fun onPersistRuntime(entity: AppRuntimeStateEntity) {
+                scope.launch { database.runtimeStateDao().upsert(entity) }
+            }
+
+            override fun onLockNowAutoExpired() {
+                scope.launch {
+                    settingsStore.setLockNow(active = false, untilEpochMs = null)
+                    alarmScheduler.scheduleLockNowExpiry(null)
+                    bumpStateAndWidgets()
+                }
+            }
+
+            override fun onStateChanged() {
+                bumpStateAndWidgets()
+            }
+        }
+    )
+
+    fun ensureEngineHydrated() {
+        if (hydrationStarted) return
+        hydrationStarted = true
+        reminderManager.ensureChannels()
+
+        scope.launch {
+            val settings = settingsStore.settingsFlow.first()
+            currentSettingsSnapshot = settings
+            val rules = database.appRuleDao().getAll()
+            val profiles = database.lockProfileDao().getAllWithDetails()
+            val perApp = database.scheduleWindowDao().getAllPerApp()
+            val dateKey = screenTime.currentDateKey(dailyResetMinute = settings.dailyResetMinute)
+            val usage = database.dailyUsageDao().getForDate(dateKey)
+            val runtime = database.runtimeStateDao().getAll()
+
+            sessionEngine.hydrate(
+                settings = settings,
+                rules = rules,
+                profiles = profiles,
+                perAppSchedules = perApp,
+                todayUsage = usage,
+                runtimeStates = runtime
+            )
+            hydratedDeferred.complete(Unit)
+
+            WeeklySummaryWorker.scheduleNext(
+                context = appContext,
+                enabled = settings.weeklySummaryEnabled,
+                isoDayOfWeek = settings.weeklySummaryDayOfWeek,
+                hour = settings.weeklySummaryHour,
+                minute = settings.weeklySummaryMinute
+            )
+            alarmScheduler.scheduleLockNowExpiry(
+                if (settings.lockNowActive) settings.lockNowUntilEpochMs else null
+            )
+            rescheduleNextScheduleAlarm()
+
+            observeLiveChanges()
+        }
+    }
+
+    suspend fun awaitInitialHydration() {
+        ensureEngineHydrated()
+        hydratedDeferred.await()
+    }
+
+    private fun observeLiveChanges() {
+        scope.launch {
+            settingsStore.settingsFlow.collect { s ->
+                currentSettingsSnapshot = s
+                sessionEngine.updateSettings(s)
+                alarmScheduler.scheduleLockNowExpiry(if (s.lockNowActive) s.lockNowUntilEpochMs else null)
+                bumpStateAndWidgets()
+            }
+        }
+        scope.launch {
+            database.appRuleDao().observeAll().collect { rules ->
+                sessionEngine.updateRules(rules)
+                bumpStateAndWidgets()
+            }
+        }
+        scope.launch {
+            combine(
+                database.lockProfileDao().observeAllWithDetails(),
+                database.scheduleWindowDao().observeAllPerApp()
+            ) { profiles, perApp -> profiles to perApp }.collect { (profiles, perApp) ->
+                sessionEngine.updateSchedules(profiles, perApp)
+                val nextMs = ScheduleEvaluator.nextGlobalScheduleTransitionEpochMs(
+                    profiles = profiles,
+                    perAppWindows = perApp,
+                    nowEpochMs = System.currentTimeMillis()
+                )
+                alarmScheduler.scheduleNextScheduleBoundary(nextMs)
+                bumpStateAndWidgets()
+            }
+        }
+    }
+
+    suspend fun toggleLockNow(durationMinutes: Int? = null): Boolean {
+        awaitInitialHydration()
+        val current = settingsStore.getCurrent()
+        val isCurrentlyActive = current.lockNowActive &&
+            (current.lockNowUntilEpochMs == null || current.lockNowUntilEpochMs > System.currentTimeMillis())
+
+        // Respect Strict Mode if trying to turn OFF an active timed Lock Now early
+        if (isCurrentlyActive && durationMinutes == null && current.strictModeEnabled && current.lockNowUntilEpochMs != null) {
+            return false
+        }
+
+        val nextActive: Boolean
+        val nextUntil: Long?
+        if (durationMinutes != null) {
+            nextActive = true
+            nextUntil = if (durationMinutes > 0) {
+                System.currentTimeMillis() + durationMinutes * 60_000L
+            } else {
+                null // Until turned off
+            }
+        } else {
+            nextActive = !isCurrentlyActive
+            nextUntil = null
+        }
+
+        settingsStore.setLockNow(nextActive, nextUntil)
+        alarmScheduler.scheduleLockNowExpiry(nextUntil)
+        currentSettingsSnapshot = current.copy(lockNowActive = nextActive, lockNowUntilEpochMs = nextUntil)
+        sessionEngine.updateSettings(currentSettingsSnapshot)
+        if (nextActive) {
+            sessionEngine.reevaluateCurrentForeground()
+        }
+        bumpStateAndWidgets()
+        return true
+    }
+
+    suspend fun clearExpiredLockNowIfNeeded() {
+        val current = settingsStore.getCurrent()
+        val until = current.lockNowUntilEpochMs
+        if (current.lockNowActive && until != null && until <= System.currentTimeMillis()) {
+            settingsStore.setLockNow(false, null)
+            alarmScheduler.scheduleLockNowExpiry(null)
+            bumpStateAndWidgets()
+        }
+    }
+
+    suspend fun rescheduleNextScheduleAlarm() {
+        val profiles = database.lockProfileDao().getAllWithDetails()
+        val perApp = database.scheduleWindowDao().getAllPerApp()
+        val nextMs = ScheduleEvaluator.nextGlobalScheduleTransitionEpochMs(
+            profiles = profiles,
+            perAppWindows = perApp,
+            nowEpochMs = System.currentTimeMillis()
+        )
+        alarmScheduler.scheduleNextScheduleBoundary(nextMs)
+    }
+
+    suspend fun restoreAfterBoot() {
+        awaitInitialHydration()
+        clearExpiredLockNowIfNeeded()
+        rescheduleNextScheduleAlarm()
+        val s = settingsStore.getCurrent()
+        WeeklySummaryWorker.scheduleNext(
+            context = appContext,
+            enabled = s.weeklySummaryEnabled,
+            isoDayOfWeek = s.weeklySummaryDayOfWeek,
+            hour = s.weeklySummaryHour,
+            minute = s.weeklySummaryMinute
+        )
+    }
+
+    fun bumpStateAndWidgets() {
+        _engineRevision.value = _engineRevision.value + 1L
+        scope.launch {
+            WidgetUpdater.updateAll(appContext)
+            LockNowTileService.requestListeningUpdate(appContext)
+        }
+    }
+}

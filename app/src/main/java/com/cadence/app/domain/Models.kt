@@ -1,0 +1,164 @@
+package com.cadence.app.domain
+
+import android.graphics.drawable.Drawable
+
+enum class AppThemeMode(val label: String) {
+    SYSTEM("System"),
+    DARK("Midnight Dark"),
+    LIGHT("Warm Sand");
+
+    companion object {
+        fun fromName(name: String?): AppThemeMode =
+            entries.firstOrNull { it.name == name } ?: SYSTEM
+    }
+}
+
+enum class ReminderMode(val label: String) {
+    NOTIFICATION_AND_HAPTIC("Notification + Haptics"),
+    HAPTIC_ONLY("Haptics only"),
+    NOTIFICATION_ONLY("Notification only"),
+    OFF("Off");
+
+    companion object {
+        fun fromName(name: String?): ReminderMode =
+            entries.firstOrNull { it.name == name } ?: NOTIFICATION_AND_HAPTIC
+    }
+}
+
+enum class LockReason(val title: String) {
+    LOCK_NOW("Lock Now active"),
+    SCHEDULE("Scheduled lock"),
+    DAILY_LIMIT("Daily limit reached"),
+    COOLDOWN("Cooldown active")
+}
+
+data class AppLockStatus(
+    val isLocked: Boolean,
+    val reason: LockReason? = null,
+    val detailLabel: String = "",
+    val unlockAtEpochMs: Long? = null, // null when locked indefinitely (manual Lock Now)
+    val canEmergencyUnlock: Boolean = false,
+    val remainingEmergencyPasses: Int = 0
+)
+
+enum class SessionPhase {
+    IDLE,
+    ACTIVE,
+    GRACE
+}
+
+data class ActiveSessionSnapshot(
+    val packageName: String,
+    val phase: SessionPhase,
+    val blockElapsedSec: Int,
+    val effectiveBlockLimitSec: Int?,
+    val dailyUsedSec: Int,
+    val dailyLimitSec: Int?,
+    val graceWindowSec: Int,
+    val lastChangeElapsedMs: Long
+)
+
+data class InstalledAppInfo(
+    val packageName: String,
+    val label: String,
+    val icon: Drawable? = null
+)
+
+data class AppUsageStat(
+    val packageName: String,
+    val label: String,
+    val totalForegroundSec: Int,
+    val launchCount: Int = 0
+)
+
+data class DayUsageTotal(
+    val dateKey: String,
+    val dayLabel: String,
+    val totalForegroundSec: Int
+)
+
+data class DailyScreenTimeSummary(
+    val dateKey: String,
+    val totalForegroundSec: Int,
+    val appStats: List<AppUsageStat>
+)
+
+data class WeeklyScreenTimeReport(
+    val totalForegroundSec: Int,
+    val dailyAverageSec: Int,
+    val previousWeekTotalSec: Int,
+    val percentDeltaVsLastWeek: Int?, // null if no previous data
+    val dailyTotals: List<DayUsageTotal>,
+    val topApps: List<AppUsageStat>,
+    val perDayAppStats: Map<String, List<AppUsageStat>> = emptyMap()
+)
+
+data class GlobalSettings(
+    val lockNowActive: Boolean = false,
+    val lockNowUntilEpochMs: Long? = null,
+    val lockNowCustomPackages: Set<String> = emptySet(), // empty => all apps with enabled rules
+    val strictModeEnabled: Boolean = false,
+    val defaultBlockSec: Int = 5 * 60,
+    val defaultGraceSec: Int = 15,
+    val defaultCooldownSec: Int = 15 * 60,
+    val defaultDailyPasses: Int = 2,
+    val defaultEmergencyExtensionSec: Int = 3 * 60,
+    val defaultReminderMode: ReminderMode = ReminderMode.NOTIFICATION_AND_HAPTIC,
+    val defaultReminderLeadTimesSec: List<Int> = listOf(60, 15),
+    val dailyResetMinute: Int = 0, // 00:00
+    val weeklySummaryEnabled: Boolean = true,
+    val weeklySummaryDayOfWeek: Int = 7, // ISO 1=Mon .. 7=Sun
+    val weeklySummaryHour: Int = 20,
+    val weeklySummaryMinute: Int = 0,
+    val excludedScreenTimePackages: Set<String> = emptySet(),
+    val pinnedWidgetPackages: List<String> = emptyList(),
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val onboardingCompleted: Boolean = false
+)
+
+data class PermissionHealth(
+    val usageAccessGranted: Boolean,
+    val accessibilityEnabled: Boolean,
+    val overlayGranted: Boolean,
+    val notificationsGranted: Boolean,
+    val batteryOptimizationIgnored: Boolean,
+    val exactAlarmsGranted: Boolean
+) {
+    val allCoreGranted: Boolean
+        get() = usageAccessGranted && accessibilityEnabled && overlayGranted
+}
+
+fun formatDurationShort(totalSec: Int): String {
+    val clamped = totalSec.coerceAtLeast(0)
+    val hours = clamped / 3600
+    val mins = (clamped % 3600) / 60
+    val secs = clamped % 60
+    return when {
+        hours > 0 && mins > 0 -> "${hours}h ${mins}m"
+        hours > 0 -> "${hours}h"
+        mins > 0 -> "${mins}m"
+        else -> "${secs}s"
+    }
+}
+
+fun formatDurationClock(totalSec: Int): String {
+    val clamped = totalSec.coerceAtLeast(0)
+    val hours = clamped / 3600
+    val mins = (clamped % 3600) / 60
+    val secs = clamped % 60
+    return if (hours > 0) {
+        String.format("%d:%02d:%02d", hours, mins, secs)
+    } else {
+        String.format("%02d:%02d", mins, secs)
+    }
+}
+
+fun parseLeadTimesCsv(csv: String): List<Int> =
+    csv.split(",")
+        .mapNotNull { it.trim().toIntOrNull() }
+        .filter { it > 0 }
+        .distinct()
+        .sortedDescending()
+
+fun formatLeadTimesCsv(values: List<Int>): String =
+    values.filter { it > 0 }.distinct().sortedDescending().joinToString(",")

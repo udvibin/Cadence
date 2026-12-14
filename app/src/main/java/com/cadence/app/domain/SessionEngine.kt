@@ -1,0 +1,738 @@
+package com.cadence.app.domain
+
+import com.cadence.app.data.db.AppRuleEntity
+import com.cadence.app.data.db.AppRuntimeStateEntity
+import com.cadence.app.data.db.DailyUsageEntity
+import com.cadence.app.data.db.LockProfileWithDetails
+import com.cadence.app.data.db.ScheduleWindowEntity
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+interface EngineClock {
+    fun elapsedRealtimeMs(): Long
+    fun epochMs(): Long
+    fun zoneId(): ZoneId = ZoneId.systemDefault()
+}
+
+interface TimerScheduler {
+    fun schedule(delayMs: Long, task: () -> Unit)
+    fun cancel()
+}
+
+interface EngineCallback {
+    fun onEnforceLock(packageName: String, status: AppLockStatus)
+    fun onTriggerReminder(
+        packageName: String,
+        remainingSec: Int,
+        isDailyLimit: Boolean,
+        mode: ReminderMode,
+        isFinalWarning: Boolean
+    )
+    fun onClearReminder(packageName: String)
+    fun onPersistUsage(entity: DailyUsageEntity)
+    fun onPersistRuntime(entity: AppRuntimeStateEntity)
+    fun onLockNowAutoExpired()
+    fun onStateChanged()
+}
+
+/**
+ * Ultra-lightweight, strictly event-driven session pacing engine.
+ *
+ * Key battery invariant:
+ * - Zero 1-second background polling loops.
+ * - Schedules at most ONE delayed callback for the exact next reminder or lock deadline
+ *   and ONLY while a managed app is actively in the foreground.
+ * - Cancels all callbacks immediately when the user leaves the app or turns off the screen.
+ */
+class SessionEngine(
+    private val clock: EngineClock,
+    private val scheduler: TimerScheduler,
+    private val callback: EngineCallback
+) {
+    private var settings: GlobalSettings = GlobalSettings()
+    private var rulesByPkg: Map<String, AppRuleEntity> = emptyMap()
+    private var profiles: List<LockProfileWithDetails> = emptyList()
+    private var perAppSchedules: List<ScheduleWindowEntity> = emptyList()
+
+    private val runtimeByPkg = HashMap<String, AppRuntimeStateEntity>()
+    private val usageByPkg = HashMap<String, DailyUsageEntity>()
+    private var currentDateKey: String = computeDateKey(clock.epochMs(), 0)
+
+    // In-process monotonic tracking for exact foreground duration & grace window
+    private var activePackage: String? = null
+    private var activeSessionStartElapsedMs: Long = 0L
+    private var activeBlockBaseSec: Int = 0
+    private var activeDailyBaseSec: Int = 0
+    private val firedRemindersForCurrentSegment = HashSet<Int>()
+
+    // Tracks monotonic last-background timestamp for zero-clock-skew grace window checks
+    private val lastBackgroundElapsedByPkg = HashMap<String, Long>()
+
+    @Synchronized
+    fun hydrate(
+        settings: GlobalSettings,
+        rules: List<AppRuleEntity>,
+        profiles: List<LockProfileWithDetails>,
+        perAppSchedules: List<ScheduleWindowEntity>,
+        todayUsage: List<DailyUsageEntity>,
+        runtimeStates: List<AppRuntimeStateEntity>
+    ) {
+        this.settings = settings
+        this.rulesByPkg = rules.associateBy { it.packageName }
+        this.profiles = profiles
+        this.perAppSchedules = perAppSchedules
+        this.currentDateKey = computeDateKey(clock.epochMs(), settings.dailyResetMinute)
+
+        usageByPkg.clear()
+        for (u in todayUsage) {
+            if (u.dateKey == currentDateKey) {
+                usageByPkg[u.packageName] = u
+            }
+        }
+        runtimeByPkg.clear()
+        for (r in runtimeStates) {
+            runtimeByPkg[r.packageName] = r
+        }
+
+        // If a managed app is currently open, re-evaluate immediately against updated rules/schedules
+        activePackage?.let { currentPkg ->
+            if (!isPackageManaged(currentPkg)) {
+                scheduler.cancel()
+                activePackage = null
+            } else {
+                val status = evaluateLockStatusLocked(currentPkg)
+                if (status.isLocked) {
+                    stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+                    callback.onEnforceLock(currentPkg, status)
+                } else {
+                    scheduleNextDeadlineLocked(currentPkg)
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    fun updateSettings(newSettings: GlobalSettings) {
+        val resetChanged = settings.dailyResetMinute != newSettings.dailyResetMinute
+        settings = newSettings
+        if (resetChanged) {
+            checkDailyRolloverLocked()
+        }
+        activePackage?.let { pkg ->
+            val status = evaluateLockStatusLocked(pkg)
+            if (status.isLocked) {
+                stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+                callback.onEnforceLock(pkg, status)
+            } else {
+                scheduleNextDeadlineLocked(pkg)
+            }
+        }
+    }
+
+    @Synchronized
+    fun updateRules(rules: List<AppRuleEntity>) {
+        rulesByPkg = rules.associateBy { it.packageName }
+        activePackage?.let { pkg ->
+            val status = evaluateLockStatusLocked(pkg)
+            if (status.isLocked) {
+                stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+                callback.onEnforceLock(pkg, status)
+            } else if (!isPackageManaged(pkg)) {
+                stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+            } else {
+                scheduleNextDeadlineLocked(pkg)
+            }
+        }
+    }
+
+    @Synchronized
+    fun updateSchedules(
+        profiles: List<LockProfileWithDetails>,
+        perAppSchedules: List<ScheduleWindowEntity>
+    ) {
+        this.profiles = profiles
+        this.perAppSchedules = perAppSchedules
+        activePackage?.let { pkg ->
+            val status = evaluateLockStatusLocked(pkg)
+            if (status.isLocked) {
+                stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+                callback.onEnforceLock(pkg, status)
+            } else {
+                scheduleNextDeadlineLocked(pkg)
+            }
+        }
+    }
+
+    @Synchronized
+    fun isPackageManaged(packageName: String): Boolean {
+        val rule = rulesByPkg[packageName]
+        if (rule != null && rule.isEnabled) return true
+        if (isCoveredByLockNowLocked(packageName)) return true
+        if (profiles.any { it.profile.isEnabled && it.apps.any { a -> a.packageName == packageName } }) return true
+        if (perAppSchedules.any { it.isEnabled && it.packageName == packageName }) return true
+        return false
+    }
+
+    /**
+     * Called when AccessibilityService observes a new foreground app package.
+     */
+    @Synchronized
+    fun onForegroundAppChanged(packageName: String) {
+        checkDailyRolloverLocked()
+
+        // Same app already active -> ignore duplicate window state events
+        if (activePackage == packageName) return
+
+        // Close previous active session (starts its grace window)
+        if (activePackage != null) {
+            stopActiveSessionLocked(commitElapsed = true, recordGraceStart = true)
+        }
+
+        // Fast O(1) exit for unmanaged apps -> zero work, zero timers
+        if (!isPackageManaged(packageName)) {
+            return
+        }
+
+        val lockStatus = evaluateLockStatusLocked(packageName)
+        if (lockStatus.isLocked) {
+            callback.onEnforceLock(packageName, lockStatus)
+            return
+        }
+
+        startActiveSessionLocked(packageName)
+    }
+
+    /**
+     * Called when screen turns off or device locks.
+     * Immediately pauses active foreground counting and begins grace window.
+     */
+    @Synchronized
+    fun onScreenOff() {
+        if (activePackage != null) {
+            stopActiveSessionLocked(commitElapsed = true, recordGraceStart = true)
+        }
+    }
+
+    /**
+     * Called by AlarmReceiver or Lock Now toggle to re-evaluate the currently open app.
+     */
+    @Synchronized
+    fun reevaluateCurrentForeground() {
+        checkDailyRolloverLocked()
+        val pkg = activePackage ?: return
+        val status = evaluateLockStatusLocked(pkg)
+        if (status.isLocked) {
+            stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+            callback.onEnforceLock(pkg, status)
+        } else {
+            scheduleNextDeadlineLocked(pkg)
+        }
+    }
+
+    @Synchronized
+    fun evaluateLockStatus(packageName: String): AppLockStatus {
+        checkDailyRolloverLocked()
+        return evaluateLockStatusLocked(packageName)
+    }
+
+    @Synchronized
+    fun getDailyUsage(packageName: String): DailyUsageEntity {
+        checkDailyRolloverLocked()
+        val stored = usageByPkg[packageName] ?: DailyUsageEntity(currentDateKey, packageName)
+        if (activePackage == packageName) {
+            val delta = currentActiveElapsedSecLocked()
+            return stored.copy(totalForegroundSec = activeDailyBaseSec + delta)
+        }
+        return stored
+    }
+
+    @Synchronized
+    fun getActiveSessionSnapshot(): ActiveSessionSnapshot? {
+        val pkg = activePackage ?: return null
+        val rule = rulesByPkg[pkg]
+        val delta = currentActiveElapsedSecLocked()
+        val blockElapsed = activeBlockBaseSec + delta
+        val dailyUsed = activeDailyBaseSec + delta
+        val effectiveBlockLimit = computeEffectiveBlockLimitSecLocked(rule, dailyUsed)
+        return ActiveSessionSnapshot(
+            packageName = pkg,
+            phase = SessionPhase.ACTIVE,
+            blockElapsedSec = blockElapsed,
+            effectiveBlockLimitSec = effectiveBlockLimit,
+            dailyUsedSec = dailyUsed,
+            dailyLimitSec = rule?.dailyLimitSec,
+            graceWindowSec = rule?.graceWindowSec ?: settings.defaultGraceSec,
+            lastChangeElapsedMs = activeSessionStartElapsedMs
+        )
+    }
+
+    /**
+     * Grants a friction-based emergency unlock pass if allowed (Strict Mode off & passes > 0).
+     */
+    @Synchronized
+    fun grantEmergencyUnlock(packageName: String): Boolean {
+        checkDailyRolloverLocked()
+        if (settings.strictModeEnabled) return false
+        val rule = rulesByPkg[packageName]
+        val maxPasses = rule?.customEmergencyPasses ?: settings.defaultDailyPasses
+        val usage = usageByPkg[packageName] ?: DailyUsageEntity(currentDateKey, packageName)
+        if (usage.emergencyPassesUsed >= maxPasses) return false
+
+        val updatedUsage = usage.copy(emergencyPassesUsed = usage.emergencyPassesUsed + 1)
+        usageByPkg[packageName] = updatedUsage
+        callback.onPersistUsage(updatedUsage)
+
+        val nowEpoch = clock.epochMs()
+        val untilEpoch = nowEpoch + settings.defaultEmergencyExtensionSec * 1000L
+        val runtime = (runtimeByPkg[packageName] ?: AppRuntimeStateEntity(packageName)).copy(
+            emergencyUnlockUntilEpochMs = untilEpoch,
+            activeBlockElapsedSec = 0
+        )
+        runtimeByPkg[packageName] = runtime
+        callback.onPersistRuntime(runtime)
+        callback.onStateChanged()
+        return true
+    }
+
+    /**
+     * Returns true if Strict Mode currently prevents editing/disabling locks for [packageName] or globally.
+     */
+    @Synchronized
+    fun isStrictLockedForEditing(packageName: String? = null): Boolean {
+        if (!settings.strictModeEnabled) return false
+        checkDailyRolloverLocked()
+        if (packageName != null) {
+            return evaluateLockStatusLocked(packageName).isLocked
+        }
+        if (isLockNowActiveAndUnexpiredLocked()) return true
+        return rulesByPkg.keys.any { evaluateLockStatusLocked(it).isLocked }
+    }
+
+    // ---- Internal state machine ----
+
+    private fun startActiveSessionLocked(packageName: String) {
+        val rule = rulesByPkg[packageName]
+        val nowElapsed = clock.elapsedRealtimeMs()
+        val nowEpoch = clock.epochMs()
+        val runtime = runtimeByPkg[packageName] ?: AppRuntimeStateEntity(packageName)
+        val usage = usageByPkg[packageName] ?: DailyUsageEntity(currentDateKey, packageName)
+
+        // Check grace window to decide whether to resume previous block or reset it
+        val graceMs = (rule?.graceWindowSec ?: settings.defaultGraceSec) * 1000L
+        val lastBgElapsed = lastBackgroundElapsedByPkg[packageName]
+        val elapsedAwayMs = when {
+            lastBgElapsed != null && lastBgElapsed > 0L -> nowElapsed - lastBgElapsed
+            runtime.lastBackgroundEpochMs > 0L -> nowEpoch - runtime.lastBackgroundEpochMs
+            else -> Long.MAX_VALUE
+        }
+
+        val resumedBlockSec = if (runtime.activeBlockElapsedSec > 0 && elapsedAwayMs in 0..graceMs) {
+            runtime.activeBlockElapsedSec
+        } else {
+            0
+        }
+
+        activePackage = packageName
+        activeSessionStartElapsedMs = nowElapsed
+        activeBlockBaseSec = resumedBlockSec
+        activeDailyBaseSec = usage.totalForegroundSec
+        firedRemindersForCurrentSegment.clear()
+
+        if (resumedBlockSec != runtime.activeBlockElapsedSec) {
+            val updatedRuntime = runtime.copy(activeBlockElapsedSec = resumedBlockSec)
+            runtimeByPkg[packageName] = updatedRuntime
+            callback.onPersistRuntime(updatedRuntime)
+        }
+
+        scheduleNextDeadlineLocked(packageName)
+        callback.onStateChanged()
+    }
+
+    private fun stopActiveSessionLocked(commitElapsed: Boolean, recordGraceStart: Boolean) {
+        val pkg = activePackage ?: return
+        scheduler.cancel()
+        callback.onClearReminder(pkg)
+
+        val deltaSec = if (commitElapsed) currentActiveElapsedSecLocked() else 0
+        val newBlockElapsed = activeBlockBaseSec + deltaSec
+        val newDailyTotal = activeDailyBaseSec + deltaSec
+
+        val usage = (usageByPkg[pkg] ?: DailyUsageEntity(currentDateKey, pkg)).copy(
+            totalForegroundSec = newDailyTotal
+        )
+        usageByPkg[pkg] = usage
+        callback.onPersistUsage(usage)
+
+        val nowElapsed = clock.elapsedRealtimeMs()
+        val nowEpoch = clock.epochMs()
+        if (recordGraceStart) {
+            lastBackgroundElapsedByPkg[pkg] = nowElapsed
+        }
+
+        val existingRuntime = runtimeByPkg[pkg] ?: AppRuntimeStateEntity(pkg)
+        val updatedRuntime = existingRuntime.copy(
+            activeBlockElapsedSec = if (recordGraceStart) newBlockElapsed else 0,
+            lastBackgroundEpochMs = if (recordGraceStart) nowEpoch else 0L
+        )
+        runtimeByPkg[pkg] = updatedRuntime
+        callback.onPersistRuntime(updatedRuntime)
+
+        activePackage = null
+        activeSessionStartElapsedMs = 0L
+        activeBlockBaseSec = 0
+        activeDailyBaseSec = 0
+        firedRemindersForCurrentSegment.clear()
+        callback.onStateChanged()
+    }
+
+    private fun scheduleNextDeadlineLocked(packageName: String) {
+        scheduler.cancel()
+        val nowElapsed = clock.elapsedRealtimeMs()
+        val nowEpoch = clock.epochMs()
+        val rule = rulesByPkg[packageName]?.takeIf { it.isEnabled }
+        val runtime = runtimeByPkg[packageName]
+
+        val deltaSec = currentActiveElapsedSecLocked()
+        val blockElapsed = activeBlockBaseSec + deltaSec
+        val dailyUsed = activeDailyBaseSec + deltaSec
+
+        // If currently inside a temporary emergency unlock window, cap solely by its expiry
+        val emergencyUntil = runtime?.emergencyUnlockUntilEpochMs ?: 0L
+        if (emergencyUntil > nowEpoch) {
+            val delayMs = (emergencyUntil - nowEpoch).coerceAtLeast(250L)
+            scheduler.schedule(delayMs) { onDeadlineFired(packageName) }
+            return
+        }
+
+        // Compute seconds remaining until each possible enforcement boundary
+        val dailyRemSec = rule?.dailyLimitSec?.let { (it - dailyUsed).coerceAtLeast(0) }
+        val blockRemSec = rule?.sessionBlockSec?.let { (it - blockElapsed).coerceAtLeast(0) }
+        val nextScheduleStartMs = ScheduleEvaluator.nextScheduleStartEpochMs(
+            packageName = packageName,
+            profiles = profiles,
+            perAppWindows = perAppSchedules,
+            nowEpochMs = nowEpoch,
+            zoneId = clock.zoneId()
+        )
+        val scheduleRemSec = nextScheduleStartMs?.let { ((it - nowEpoch) / 1000L).toInt().coerceAtLeast(0) }
+
+        val minRemSec = listOfNotNull(dailyRemSec, blockRemSec, scheduleRemSec).minOrNull()
+            ?: return // No finite deadline while open -> zero timers needed!
+
+        if (minRemSec <= 0) {
+            onDeadlineFired(packageName)
+            return
+        }
+
+        // Check whether a pre-expiry reminder should fire BEFORE minRemSec
+        val reminderMode = ReminderMode.fromName(rule?.reminderMode)
+        val leadTimes = if (rule != null && reminderMode != ReminderMode.OFF) {
+            parseLeadTimesCsv(rule.reminderLeadTimesCsv)
+        } else {
+            emptyList()
+        }
+
+        // Pick the soonest unfired lead time strictly smaller than minRemSec
+        val nextLeadTime = leadTimes
+            .filter { it < minRemSec && it !in firedRemindersForCurrentSegment }
+            .maxOrNull() // largest remaining threshold triggers first (e.g., 60s before 15s)
+
+        val delaySec = if (nextLeadTime != null) {
+            (minRemSec - nextLeadTime).coerceAtLeast(1)
+        } else {
+            minRemSec
+        }
+
+        val delayMs = delaySec * 1000L
+        // Also guard against sub-second drift by anchoring from nowElapsed
+        val targetDelayMs = delayMs.coerceAtLeast(200L)
+        val expectedPkg = packageName
+        scheduler.schedule(targetDelayMs) {
+            onDeadlineFired(expectedPkg)
+        }
+    }
+
+    @Synchronized
+    private fun onDeadlineFired(expectedPackage: String) {
+        if (activePackage != expectedPackage) return
+        checkDailyRolloverLocked()
+
+        val nowEpoch = clock.epochMs()
+        val rule = rulesByPkg[expectedPackage]?.takeIf { it.isEnabled }
+        val runtime = runtimeByPkg[expectedPackage]
+        val deltaSec = currentActiveElapsedSecLocked()
+        val blockElapsed = activeBlockBaseSec + deltaSec
+        val dailyUsed = activeDailyBaseSec + deltaSec
+
+        // 1. Emergency unlock expired?
+        val emergencyUntil = runtime?.emergencyUnlockUntilEpochMs ?: 0L
+        if (emergencyUntil in 1L..nowEpoch) {
+            val cleared = (runtime ?: AppRuntimeStateEntity(expectedPackage)).copy(
+                emergencyUnlockUntilEpochMs = 0L
+            )
+            runtimeByPkg[expectedPackage] = cleared
+            callback.onPersistRuntime(cleared)
+            val status = evaluateLockStatusLocked(expectedPackage)
+            if (status.isLocked) {
+                stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+                callback.onEnforceLock(expectedPackage, status)
+                return
+            }
+        }
+
+        // 2. Daily limit reached?
+        val dailyLimit = rule?.dailyLimitSec
+        if (dailyLimit != null && dailyUsed >= dailyLimit) {
+            stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+            val status = evaluateLockStatusLocked(expectedPackage)
+            callback.onEnforceLock(expectedPackage, status)
+            return
+        }
+
+        // 3. Session block completed?
+        val blockLimit = rule?.sessionBlockSec
+        if (blockLimit != null && blockElapsed >= blockLimit) {
+            // Commit elapsed time & increment completed blocks
+            val usage = (usageByPkg[expectedPackage] ?: DailyUsageEntity(currentDateKey, expectedPackage)).copy(
+                totalForegroundSec = dailyUsed,
+                blocksCompleted = (usageByPkg[expectedPackage]?.blocksCompleted ?: 0) + 1
+            )
+            usageByPkg[expectedPackage] = usage
+            callback.onPersistUsage(usage)
+
+            val cooldownUntil = if (rule.cooldownSec > 0) {
+                nowEpoch + rule.cooldownSec * 1000L
+            } else {
+                0L
+            }
+            val updatedRuntime = (runtimeByPkg[expectedPackage] ?: AppRuntimeStateEntity(expectedPackage)).copy(
+                activeBlockElapsedSec = 0,
+                lastBackgroundEpochMs = 0L,
+                cooldownUntilEpochMs = cooldownUntil
+            )
+            runtimeByPkg[expectedPackage] = updatedRuntime
+            callback.onPersistRuntime(updatedRuntime)
+
+            scheduler.cancel()
+            callback.onClearReminder(expectedPackage)
+            activePackage = null
+            activeSessionStartElapsedMs = 0L
+            activeBlockBaseSec = 0
+            activeDailyBaseSec = 0
+            firedRemindersForCurrentSegment.clear()
+
+            val status = if (cooldownUntil > nowEpoch) {
+                evaluateLockStatusLocked(expectedPackage)
+            } else {
+                // Cooldown = 0 -> kick out cleanly for a single block completion
+                AppLockStatus(
+                    isLocked = true,
+                    reason = LockReason.COOLDOWN,
+                    detailLabel = "${formatDurationShort(blockLimit)} session block complete",
+                    unlockAtEpochMs = nowEpoch,
+                    canEmergencyUnlock = false
+                )
+            }
+            callback.onEnforceLock(expectedPackage, status)
+            callback.onStateChanged()
+            return
+        }
+
+        // 4. Scheduled lock just started?
+        val scheduleStatus = evaluateLockStatusLocked(expectedPackage)
+        if (scheduleStatus.isLocked) {
+            stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+            callback.onEnforceLock(expectedPackage, scheduleStatus)
+            return
+        }
+
+        // 5. Otherwise, a pre-expiry reminder threshold was reached!
+        if (rule != null) {
+            val dailyRem = rule.dailyLimitSec?.let { (it - dailyUsed).coerceAtLeast(0) }
+            val blockRem = rule.sessionBlockSec?.let { (it - blockElapsed).coerceAtLeast(0) }
+            val minRem = listOfNotNull(dailyRem, blockRem).minOrNull()
+            val isDailyTighter = dailyRem != null && (blockRem == null || dailyRem <= blockRem)
+            val mode = ReminderMode.fromName(rule.reminderMode)
+            val leadTimes = parseLeadTimesCsv(rule.reminderLeadTimesCsv)
+
+            if (minRem != null && mode != ReminderMode.OFF) {
+                // Find any unfired lead time we've reached (within 1s tolerance)
+                val dueLead = leadTimes
+                    .filter { it !in firedRemindersForCurrentSegment && minRem <= it + 1 }
+                    .maxOrNull()
+                if (dueLead != null) {
+                    firedRemindersForCurrentSegment.add(dueLead)
+                    val isFinal = dueLead == leadTimes.minOrNull()
+                    callback.onTriggerReminder(
+                        packageName = expectedPackage,
+                        remainingSec = minRem.coerceAtLeast(1),
+                        isDailyLimit = isDailyTighter,
+                        mode = mode,
+                        isFinalWarning = isFinal
+                    )
+                }
+            }
+        }
+
+        // Schedule next reminder or expiry
+        scheduleNextDeadlineLocked(expectedPackage)
+    }
+
+    private fun evaluateLockStatusLocked(packageName: String): AppLockStatus {
+        val nowEpoch = clock.epochMs()
+        val rule = rulesByPkg[packageName]
+        val runtime = runtimeByPkg[packageName]
+        val usage = usageByPkg[packageName] ?: DailyUsageEntity(currentDateKey, packageName)
+
+        // Active emergency unlock temporarily overrides locks (except if Strict Mode was enabled)
+        if (!settings.strictModeEnabled && runtime != null && runtime.emergencyUnlockUntilEpochMs > nowEpoch) {
+            return AppLockStatus(isLocked = false)
+        }
+
+        val maxPasses = rule?.customEmergencyPasses ?: settings.defaultDailyPasses
+        val remainingPasses = (maxPasses - usage.emergencyPassesUsed).coerceAtLeast(0)
+        val canEmergency = !settings.strictModeEnabled && remainingPasses > 0
+
+        // Priority 1: Manual "Lock Now"
+        if (isLockNowActiveAndUnexpiredLocked() && isCoveredByLockNowLocked(packageName)) {
+            val until = settings.lockNowUntilEpochMs
+            val detail = if (until != null) {
+                "Focus lock active"
+            } else {
+                "Locked manually until turned off"
+            }
+            return AppLockStatus(
+                isLocked = true,
+                reason = LockReason.LOCK_NOW,
+                detailLabel = detail,
+                unlockAtEpochMs = until,
+                canEmergencyUnlock = canEmergency,
+                remainingEmergencyPasses = remainingPasses
+            )
+        }
+
+        // Priority 2: Active Lock Profile or Per-App Schedule
+        val activeSchedule = ScheduleEvaluator.evaluateActiveSchedule(
+            packageName = packageName,
+            profiles = profiles,
+            perAppWindows = perAppSchedules,
+            nowEpochMs = nowEpoch,
+            zoneId = clock.zoneId()
+        )
+        if (activeSchedule != null) {
+            return AppLockStatus(
+                isLocked = true,
+                reason = LockReason.SCHEDULE,
+                detailLabel = activeSchedule.label,
+                unlockAtEpochMs = activeSchedule.endsAtEpochMs,
+                canEmergencyUnlock = canEmergency,
+                remainingEmergencyPasses = remainingPasses
+            )
+        }
+
+        // Priority 3: Daily Limit Reached
+        if (rule != null && rule.isEnabled && rule.dailyLimitSec != null) {
+            val usedToday = if (activePackage == packageName) {
+                activeDailyBaseSec + currentActiveElapsedSecLocked()
+            } else {
+                usage.totalForegroundSec
+            }
+            if (usedToday >= rule.dailyLimitSec) {
+                return AppLockStatus(
+                    isLocked = true,
+                    reason = LockReason.DAILY_LIMIT,
+                    detailLabel = "Daily limit reached (${formatDurationShort(rule.dailyLimitSec)})",
+                    unlockAtEpochMs = nextDailyResetEpochMsLocked(nowEpoch),
+                    canEmergencyUnlock = canEmergency,
+                    remainingEmergencyPasses = remainingPasses
+                )
+            }
+        }
+
+        // Priority 4: Active Post-Block Cooldown
+        if (rule != null && rule.isEnabled && runtime != null && runtime.cooldownUntilEpochMs > nowEpoch) {
+            return AppLockStatus(
+                isLocked = true,
+                reason = LockReason.COOLDOWN,
+                detailLabel = "Take a breather between blocks",
+                unlockAtEpochMs = runtime.cooldownUntilEpochMs,
+                canEmergencyUnlock = canEmergency,
+                remainingEmergencyPasses = remainingPasses
+            )
+        }
+
+        return AppLockStatus(isLocked = false)
+    }
+
+    private fun isLockNowActiveAndUnexpiredLocked(): Boolean {
+        if (!settings.lockNowActive) return false
+        val until = settings.lockNowUntilEpochMs ?: return true
+        return if (clock.epochMs() < until) {
+            true
+        } else {
+            settings = settings.copy(lockNowActive = false, lockNowUntilEpochMs = null)
+            callback.onLockNowAutoExpired()
+            false
+        }
+    }
+
+    private fun isCoveredByLockNowLocked(packageName: String): Boolean {
+        return if (settings.lockNowCustomPackages.isNotEmpty()) {
+            packageName in settings.lockNowCustomPackages
+        } else {
+            rulesByPkg[packageName]?.isEnabled == true ||
+                profiles.any { it.apps.any { a -> a.packageName == packageName } }
+        }
+    }
+
+    private fun computeEffectiveBlockLimitSecLocked(rule: AppRuleEntity?, dailyUsed: Int): Int? {
+        if (rule == null || !rule.isEnabled) return null
+        val dailyRem = rule.dailyLimitSec?.let { (it - dailyUsed).coerceAtLeast(0) }
+        val block = rule.sessionBlockSec
+        return when {
+            block != null && dailyRem != null -> minOf(block, dailyRem)
+            block != null -> block
+            dailyRem != null -> dailyRem
+            else -> null
+        }
+    }
+
+    private fun currentActiveElapsedSecLocked(): Int {
+        if (activePackage == null || activeSessionStartElapsedMs <= 0L) return 0
+        return ((clock.elapsedRealtimeMs() - activeSessionStartElapsedMs) / 1000L)
+            .toInt()
+            .coerceAtLeast(0)
+    }
+
+    private fun checkDailyRolloverLocked() {
+        val newKey = computeDateKey(clock.epochMs(), settings.dailyResetMinute)
+        if (newKey != currentDateKey) {
+            currentDateKey = newKey
+            usageByPkg.clear()
+            if (activePackage != null) {
+                activeDailyBaseSec = 0
+            }
+        }
+    }
+
+    private fun computeDateKey(epochMs: Long, resetMinute: Int): String {
+        val shifted = Instant.ofEpochMilli(epochMs)
+            .atZone(clock.zoneId())
+            .minusMinutes(resetMinute.toLong())
+        return shifted.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+    }
+
+    private fun nextDailyResetEpochMsLocked(nowEpochMs: Long): Long {
+        val zone = clock.zoneId()
+        val resetTime = LocalTime.of(settings.dailyResetMinute / 60, settings.dailyResetMinute % 60)
+        val nowZdt = Instant.ofEpochMilli(nowEpochMs).atZone(zone)
+        var candidate = ZonedDateTime.of(nowZdt.toLocalDate(), resetTime, zone)
+        if (!candidate.isAfter(nowZdt)) {
+            candidate = candidate.plusDays(1)
+        }
+        return candidate.toInstant().toEpochMilli()
+    }
+}

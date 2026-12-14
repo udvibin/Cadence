@@ -1,0 +1,202 @@
+package com.cadence.app.service
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.core.app.NotificationCompat
+import com.cadence.app.R
+import com.cadence.app.domain.ReminderMode
+import com.cadence.app.domain.WeeklyScreenTimeReport
+import com.cadence.app.domain.formatDurationShort
+import com.cadence.app.ui.MainActivity
+import com.cadence.app.util.PermissionChecker
+
+class ReminderManager(private val context: Context) {
+
+    private val notificationManager =
+        context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    fun ensureChannels() {
+        val reminderChannel = NotificationChannel(
+            CHANNEL_REMINDERS,
+            "Session Reminders",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Heads-up warnings before an app block or daily limit ends."
+            enableVibration(false) // Handled with custom distinct haptic patterns below
+            setShowBadge(false)
+        }
+
+        val weeklyChannel = NotificationChannel(
+            CHANNEL_WEEKLY_SUMMARY,
+            "Weekly Screen Time Summary",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Weekly digest of your total screen time and top apps."
+        }
+
+        notificationManager.createNotificationChannel(reminderChannel)
+        notificationManager.createNotificationChannel(weeklyChannel)
+    }
+
+    fun triggerPreExpiryReminder(
+        packageName: String,
+        appLabel: String,
+        remainingSec: Int,
+        isDailyLimit: Boolean,
+        mode: ReminderMode,
+        isFinalWarning: Boolean
+    ) {
+        if (mode == ReminderMode.OFF) return
+
+        val shouldVibrate = mode == ReminderMode.NOTIFICATION_AND_HAPTIC || mode == ReminderMode.HAPTIC_ONLY
+        val shouldNotify = mode == ReminderMode.NOTIFICATION_AND_HAPTIC || mode == ReminderMode.NOTIFICATION_ONLY
+
+        if (shouldVibrate) {
+            if (isFinalWarning) {
+                vibrateDoublePulse()
+            } else {
+                vibrateGentlePulse()
+            }
+        }
+
+        if (shouldNotify && PermissionChecker.hasNotificationPermission(context)) {
+            val scopeLabel = if (isDailyLimit) "daily limit" else "session block"
+            val title = "$appLabel — ${formatDurationShort(remainingSec)} left"
+            val body = "Wrapping up your $scopeLabel soon."
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                packageName.hashCode(),
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notification = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
+                .setSmallIcon(R.drawable.ic_cadence_timer)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
+                .setTimeoutAfter((remainingSec + 2).coerceAtLeast(5) * 1000L)
+                .setContentIntent(pi)
+                .build()
+
+            notificationManager.notify(reminderNotifId(packageName), notification)
+        }
+    }
+
+    fun clearReminder(packageName: String) {
+        notificationManager.cancel(reminderNotifId(packageName))
+    }
+
+    fun postWeeklySummaryNotification(report: WeeklyScreenTimeReport) {
+        if (!PermissionChecker.hasNotificationPermission(context)) return
+        ensureChannels()
+
+        val totalStr = formatDurationShort(report.totalForegroundSec)
+        val avgStr = formatDurationShort(report.dailyAverageSec)
+        val deltaStr = report.percentDeltaVsLastWeek?.let { delta ->
+            when {
+                delta < 0 -> " · ↓ ${-delta}% vs last week"
+                delta > 0 -> " · ↑ $delta% vs last week"
+                else -> " · same as last week"
+            }
+        } ?: ""
+
+        val topAppsText = if (report.topApps.isEmpty()) {
+            "No recorded app usage this week."
+        } else {
+            report.topApps.take(3).joinToString(" · ") {
+                "${it.label} ${formatDurationShort(it.totalForegroundSec)}"
+            }
+        }
+
+        val expandedLines = buildString {
+            append("Daily avg: $avgStr$deltaStr\n")
+            if (report.topApps.isNotEmpty()) {
+                append("Most time spent:\n")
+                report.topApps.take(5).forEachIndexed { idx, app ->
+                    append("${idx + 1}. ${app.label} — ${formatDurationShort(app.totalForegroundSec)}")
+                    if (idx < minOf(4, report.topApps.lastIndex)) append("\n")
+                }
+            }
+        }
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_WEEKLY_INSIGHTS)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            WEEKLY_SUMMARY_NOTIF_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_WEEKLY_SUMMARY)
+            .setSmallIcon(R.drawable.ic_cadence_timer)
+            .setContentTitle("Weekly Screen Time: $totalStr")
+            .setContentText("Avg $avgStr/day$deltaStr · $topAppsText")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(expandedLines))
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+
+        notificationManager.notify(WEEKLY_SUMMARY_NOTIF_ID, notification)
+    }
+
+    fun vibrateGentlePulse() {
+        vibrate(VibrationEffect.createOneShot(90L, 140))
+    }
+
+    fun vibrateDoublePulse() {
+        vibrate(
+            VibrationEffect.createWaveform(
+                longArrayOf(0L, 90L, 90L, 130L),
+                intArrayOf(0, 180, 0, 230),
+                -1
+            )
+        )
+    }
+
+    fun vibrateLockConfirmation() {
+        vibrate(VibrationEffect.createOneShot(140L, 220))
+    }
+
+    private fun vibrate(effect: VibrationEffect) {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator?.hasVibrator() == true) {
+                vibrator.vibrate(effect)
+            }
+        }
+    }
+
+    private fun reminderNotifId(packageName: String): Int =
+        REMINDER_BASE_ID + (packageName.hashCode() and 0x0FFF)
+
+    companion object {
+        const val CHANNEL_REMINDERS = "cadence_reminders"
+        const val CHANNEL_WEEKLY_SUMMARY = "cadence_weekly_summary"
+        private const val REMINDER_BASE_ID = 2000
+        private const val WEEKLY_SUMMARY_NOTIF_ID = 9001
+    }
+}

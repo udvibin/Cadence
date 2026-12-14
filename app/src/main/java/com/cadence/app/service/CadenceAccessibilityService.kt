@@ -1,0 +1,117 @@
+package com.cadence.app.service
+
+import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.view.accessibility.AccessibilityEvent
+import com.cadence.app.CadenceApp
+import com.cadence.app.domain.AppLockStatus
+import com.cadence.app.ui.BlockActivity
+import java.lang.ref.WeakReference
+
+/**
+ * Ultra-lightweight AccessibilityService:
+ * - Subscribes ONLY to TYPE_WINDOW_STATE_CHANGED (no view-hierarchy reads).
+ * - Filters out SystemUI, IME, Cadence itself, and transient dialogs.
+ * - Immediately delegates foreground package changes to SessionEngine (O(1) ignore for untracked apps).
+ */
+class CadenceAccessibilityService : AccessibilityService() {
+
+    private var screenReceiver: BroadcastReceiver? = null
+    private var lastHandledPackage: String? = null
+
+    private val ignoredPackages = setOf(
+        "com.android.systemui",
+        "android",
+        "com.google.android.inputmethod.latin",
+        "com.samsung.android.honeyboard",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller"
+    )
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instanceRef = WeakReference(this)
+        registerScreenReceiver()
+        (application as? CadenceApp)?.container?.ensureEngineHydrated()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg.isBlank() || pkg == packageName || pkg in ignoredPackages) return
+
+        // Ignore transient non-activity dialogs/toasts from system overlays
+        val className = event.className?.toString() ?: ""
+        if (className.startsWith("android.widget.") || className.startsWith("android.inputmethodservice.")) {
+            return
+        }
+
+        if (pkg == lastHandledPackage) return
+        lastHandledPackage = pkg
+
+        val container = (application as? CadenceApp)?.container ?: return
+        container.sessionEngine.onForegroundAppChanged(pkg)
+    }
+
+    override fun onInterrupt() {
+        // No-op: strictly event-driven
+    }
+
+    override fun onDestroy() {
+        unregisterScreenReceiver()
+        instanceRef = null
+        super.onDestroy()
+    }
+
+    fun launchBlockScreen(targetPackage: String, status: AppLockStatus) {
+        // Reset lastHandledPackage so re-opening the blocked app triggers again
+        lastHandledPackage = null
+        val intent = BlockActivity.createIntent(
+            context = this,
+            packageName = targetPackage,
+            status = status
+        )
+        startActivity(intent)
+    }
+
+    fun goHome() {
+        lastHandledPackage = null
+        performGlobalAction(GLOBAL_ACTION_HOME)
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF, Intent.ACTION_USER_BACKGROUND -> {
+                        lastHandledPackage = null
+                        (application as? CadenceApp)?.container?.sessionEngine?.onScreenOff()
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        registerReceiver(receiver, filter)
+        screenReceiver = receiver
+    }
+
+    private fun unregisterScreenReceiver() {
+        screenReceiver?.let {
+            runCatching { unregisterReceiver(it) }
+        }
+        screenReceiver = null
+    }
+
+    companion object {
+        @Volatile
+        private var instanceRef: WeakReference<CadenceAccessibilityService>? = null
+
+        fun current(): CadenceAccessibilityService? = instanceRef?.get()
+    }
+}

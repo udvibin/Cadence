@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer segmented cadence ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,26 A28,28 0 1,1 26,54"
+        android:strokeWidth="6.5"
+        android:strokeColor="#FF80CBC4"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M28,44 A28,28 0 0,1 44,28"
+        android:strokeWidth="6.5"
+        android:strokeColor="#FFE0F2F1"
+        android:strokeLineCap="round" />
+    <!-- Clock / pace hand -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,40 L54,54 L65,61"
+        android:strokeWidth="6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>
