@@ -475,42 +475,53 @@ class SessionEngineTest {
     }
 
     @Test
-    fun mindfulPauseTriggersAfterTenOpensAndApprovesWithoutLooping() {
+    fun mindfulPauseTriggersOnlyForTimedAppsAfterTenOpensAndApprovesWithoutLooping() {
         val clock = FakeClock()
         val scheduler = FakeScheduler()
         val cb = RecordingCallback()
         val engine = SessionEngine(clock, scheduler, cb)
 
         val ig = "com.instagram.android"
+        val notes = "com.example.notes"
         val launcher = "com.sec.android.app.launcher"
         engine.updateDevicePackages(
-            launchable = setOf(ig),
+            launchable = setOf(ig, notes),
             safetyExempt = setOf(launcher, "com.cadence.app")
         )
         engine.hydrate(
             settings = GlobalSettings(
                 mindfulPauseEnabled = true,
                 mindfulPauseThreshold = 10,
-                mindfulPauseDurationSec = 4
+                mindfulPauseDurationSec = 5
             ),
-            rules = emptyList(),
+            rules = listOf(
+                AppRuleEntity(packageName = ig, sessionBlockSec = 300, cooldownSec = 600)
+            ),
             profiles = emptyList(),
             perAppSchedules = emptyList(),
             todayUsage = emptyList(),
             runtimeStates = emptyList()
         )
-        // Already opened 10 times today (from system UsageStats) -> 10th open did NOT trigger pause
-        engine.seedDailyUsageFromSystem(statsByPkg = mapOf(ig to 600), opensByPkg = mapOf(ig to 10))
+        // Both apps opened 10 times today -> only IG has a timer!
+        engine.seedDailyUsageFromSystem(
+            statsByPkg = mapOf(ig to 600, notes to 300),
+            opensByPkg = mapOf(ig to 10, notes to 10)
+        )
 
-        // 11th open -> MUST trigger 4s Mindful Pause!
+        // Untimed app opened an 11th time -> MUST NOT trigger Mindful Pause!
+        engine.onForegroundAppChanged(notes)
+        assertTrue(cb.mindfulPauses.isEmpty())
+        assertEquals(11, engine.getDailyUsage(notes).openCount)
+
+        // Timed app (IG) opened an 11th time -> MUST trigger 5s Mindful Pause!
         engine.onForegroundAppChanged(ig)
         assertEquals(1, cb.mindfulPauses.size)
-        assertEquals(Triple(ig, 11, 4), cb.mindfulPauses[0])
+        assertEquals(Triple(ig, 11, 5), cb.mindfulPauses[0])
 
-        // User completes the 4s breathing pause and taps "Open Instagram" -> returns to IG cleanly without looping!
+        // User completes the 5s breathing pause and taps "Open Instagram" -> returns to IG cleanly without looping!
         engine.onForegroundAppChanged("com.cadence.app") // BlockActivity opened
         engine.approveMindfulPause(ig)
-        clock.advanceSec(4)
+        clock.advanceSec(5)
         engine.onForegroundAppChanged(ig)
         assertEquals(1, cb.mindfulPauses.size) // Did NOT re-trigger!
         assertEquals(11, engine.getDailyUsage(ig).openCount) // Did NOT double-count!
@@ -520,7 +531,7 @@ class SessionEngineTest {
         clock.advanceSec(10)
         engine.onForegroundAppChanged(ig)
         assertEquals(2, cb.mindfulPauses.size)
-        assertEquals(Triple(ig, 12, 4), cb.mindfulPauses[1])
+        assertEquals(Triple(ig, 12, 5), cb.mindfulPauses[1])
     }
 
     @Test
@@ -538,26 +549,29 @@ class SessionEngineTest {
         )
         engine.hydrate(
             settings = GlobalSettings(mindfulPauseEnabled = true, mindfulPauseThreshold = 10),
-            rules = emptyList(),
+            rules = listOf(
+                AppRuleEntity(packageName = chrome, sessionBlockSec = 300, cooldownSec = 600)
+            ),
             profiles = emptyList(),
             perAppSchedules = emptyList(),
             todayUsage = emptyList(),
             runtimeStates = emptyList()
         )
 
-        // Unmanaged app firing multiple internal activity window events stays at 1 open
+        // Unmanaged app firing multiple internal activity window events stays at 1 open (and never pauses)
         engine.onForegroundAppChanged(ig)
         engine.onForegroundAppChanged(ig)
         engine.onForegroundAppChanged(ig)
         assertEquals(1, engine.getDailyUsage(ig).openCount)
+        assertTrue(cb.mindfulPauses.isEmpty())
 
-        // App over threshold firing splash + main activity before BlockActivity renders: +1 open & 1 pause only
+        // Timed app over threshold firing splash + main activity before BlockActivity renders: +1 open & 1 pause only
         engine.seedDailyUsageFromSystem(statsByPkg = mapOf(chrome to 600), opensByPkg = mapOf(chrome to 14))
         engine.onForegroundAppChanged(chrome)
         engine.onForegroundAppChanged(chrome)
         assertEquals(15, engine.getDailyUsage(chrome).openCount)
         assertEquals(1, cb.mindfulPauses.size)
-        assertEquals(Triple(chrome, 15, 4), cb.mindfulPauses[0])
+        assertEquals(Triple(chrome, 15, 5), cb.mindfulPauses[0])
     }
 
     @Test

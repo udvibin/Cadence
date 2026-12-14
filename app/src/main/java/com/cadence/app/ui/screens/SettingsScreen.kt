@@ -277,7 +277,7 @@ fun SettingsScreen(
                                 )
                                 Text(
                                     text = if (settings.mindfulPauseEnabled) {
-                                        "${settings.mindfulPauseDurationSec}s pause after ${settings.mindfulPauseThreshold} opens"
+                                        "${settings.mindfulPauseDurationSec}s pause on timed apps after ${settings.mindfulPauseThreshold} opens"
                                     } else {
                                         "Off"
                                     },

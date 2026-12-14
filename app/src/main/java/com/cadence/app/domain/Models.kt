@@ -102,8 +102,8 @@ data class GlobalSettings(
     val lockNowCustomPackages: Set<String> = emptySet(), // blocklist targets
     val lockNowAllowedPackages: Set<String> = emptySet(), // dedicated allowlist essentials so switching modes remembers both lists
     val mindfulPauseEnabled: Boolean = true,
-    val mindfulPauseThreshold: Int = 10, // trigger calm pause when opened > 10 times today
-    val mindfulPauseDurationSec: Int = 4, // 4-second breathing pause
+    val mindfulPauseThreshold: Int = 10, // trigger calm pause when timed app opened > 10 times today
+    val mindfulPauseDurationSec: Int = 5, // 5-second breathing pause
     val strictModeEnabled: Boolean = false,
     val defaultBlockSec: Int = 5 * 60,
     val defaultGraceSec: Int = 15,

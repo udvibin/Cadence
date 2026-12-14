@@ -339,8 +339,11 @@ class SessionEngine(
             }
         }
 
-        // Mindful Pause: when any real user app has been opened more than threshold times today (> 10)
-        if (isTrackableUserApp &&
+        // Mindful Pause: ONLY for apps that have an active timer configured (> threshold opens today)
+        val appRule = rulesByPkg[packageName]
+        val hasActiveTimer = appRule != null && appRule.isEnabled &&
+            (appRule.dailyLimitSec != null || appRule.sessionBlockSec != null)
+        if (hasActiveTimer &&
             !isPostPauseReturn &&
             settings.mindfulPauseEnabled &&
             currentOpenCount > settings.mindfulPauseThreshold

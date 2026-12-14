@@ -66,7 +66,7 @@ class CadenceSettingsStore(private val context: Context) {
             lockNowAllowedPackages = prefs[Keys.LOCK_NOW_ALLOWED_PKGS] ?: emptySet(),
             mindfulPauseEnabled = prefs[Keys.MINDFUL_PAUSE_ENABLED] ?: true,
             mindfulPauseThreshold = prefs[Keys.MINDFUL_PAUSE_THRESHOLD] ?: 10,
-            mindfulPauseDurationSec = prefs[Keys.MINDFUL_PAUSE_DURATION_SEC] ?: 4,
+            mindfulPauseDurationSec = prefs[Keys.MINDFUL_PAUSE_DURATION_SEC] ?: 5,
             strictModeEnabled = prefs[Keys.STRICT_MODE] ?: false,
             defaultBlockSec = prefs[Keys.DEFAULT_BLOCK_SEC] ?: (5 * 60),
             defaultGraceSec = prefs[Keys.DEFAULT_GRACE_SEC] ?: 15,
@@ -124,7 +124,7 @@ class CadenceSettingsStore(private val context: Context) {
         }
     }
 
-    suspend fun setMindfulPause(enabled: Boolean, threshold: Int = 10, durationSec: Int = 4) {
+    suspend fun setMindfulPause(enabled: Boolean, threshold: Int = 10, durationSec: Int = 5) {
         context.cadenceDataStore.edit { prefs ->
             prefs[Keys.MINDFUL_PAUSE_ENABLED] = enabled
             prefs[Keys.MINDFUL_PAUSE_THRESHOLD] = threshold.coerceIn(1, 100)

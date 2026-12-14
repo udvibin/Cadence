@@ -1,62 +1,30 @@
 package com.cadence.app.widget
 
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.DpSize
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.glance.ColorFilter
-import androidx.glance.GlanceId
-import androidx.glance.GlanceModifier
-import androidx.glance.GlanceTheme
-import androidx.glance.Image
-import androidx.glance.ImageProvider
-import androidx.glance.LocalSize
-import androidx.glance.action.clickable
-import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
-import androidx.glance.appwidget.SizeMode
-import androidx.glance.appwidget.action.actionRunCallback
-import androidx.glance.appwidget.action.actionStartActivity
-import androidx.glance.appwidget.cornerRadius
-import androidx.glance.appwidget.provideContent
-import androidx.glance.background
-import androidx.glance.color.ColorProvider
-import androidx.glance.layout.Alignment
-import androidx.glance.layout.Box
-import androidx.glance.layout.Column
-import androidx.glance.layout.ContentScale
-import androidx.glance.layout.Row
-import androidx.glance.layout.Spacer
-import androidx.glance.layout.fillMaxHeight
-import androidx.glance.layout.fillMaxSize
-import androidx.glance.layout.fillMaxWidth
-import androidx.glance.layout.height
-import androidx.glance.layout.padding
-import androidx.glance.layout.size
-import androidx.glance.layout.width
-import androidx.glance.text.FontWeight
-import androidx.glance.text.Text
-import androidx.glance.text.TextStyle
+import android.os.Build
+import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.util.SizeF
+import android.view.View
+import android.widget.RemoteViews
 import com.cadence.app.CadenceApp
 import com.cadence.app.CadenceContainer
 import com.cadence.app.R
 import com.cadence.app.domain.GlobalSettings
 import com.cadence.app.domain.formatDurationShort
 import com.cadence.app.ui.MainActivity
-
-class TodayDashboardWidgetReceiver : GlanceAppWidgetReceiver() {
-    override val glanceAppWidget: GlanceAppWidget = TodayDashboardWidget()
-}
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 private data class WidgetAppSlice(
     val packageName: String,
@@ -71,37 +39,115 @@ private data class TodayWidgetSnapshot(
     val otherSec: Int = 0
 )
 
-class TodayDashboardWidget : GlanceAppWidget() {
+class TodayDashboardWidgetReceiver : AppWidgetProvider() {
 
-    override val sizeMode = SizeMode.Responsive(
-        setOf(SQUARE_SIZE, WIDE_SIZE, TALL_SIZE)
-    )
-
-    override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val container = (context.applicationContext as? CadenceApp)?.container
-        val initialSettings = if (container != null) {
-            container.awaitInitialHydration()
-            container.settingsStore.getCurrent()
-        } else {
-            GlobalSettings()
-        }
-        val initialSnapshot = if (container != null) {
-            loadSnapshot(container, initialSettings)
-        } else {
-            TodayWidgetSnapshot()
-        }
-
-        provideContent {
-            val settings by (container?.settingsStore?.settingsFlow?.collectAsState(initial = initialSettings)
-                ?: remember { mutableStateOf(initialSettings) })
-            val revision by (container?.engineRevision?.collectAsState()
-                ?: remember { mutableStateOf(0L) })
-            var snapshot by remember { mutableStateOf(initialSnapshot) }
-
-            LaunchedEffect(settings, revision) {
-                if (container != null) {
-                    snapshot = loadSnapshot(container, settings)
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            ACTION_TOGGLE_FOCUS -> {
+                val pending = goAsync()
+                widgetScope.launch {
+                    try {
+                        val app = context.applicationContext as? CadenceApp
+                        if (app != null) {
+                            app.container.awaitInitialHydration()
+                            val ok = app.container.toggleLockNow(durationMinutes = null, syncWidgets = true)
+                            if (!ok && !app.container.hasLockNowTargets()) {
+                                val openIntent = Intent(context, MainActivity::class.java).apply {
+                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                }
+                                runCatching { context.startActivity(openIntent) }
+                            }
+                        }
+                    } finally {
+                        pending.finish()
+                    }
                 }
+            }
+            ACTION_REFRESH -> {
+                val pending = goAsync()
+                widgetScope.launch {
+                    try {
+                        val app = context.applicationContext as? CadenceApp
+                        app?.container?.awaitInitialHydration()
+                        app?.container?.bumpStateAndWidgets()
+                        WidgetUpdater.updateAll(context)
+                    } finally {
+                        pending.finish()
+                    }
+                }
+            }
+            else -> super.onReceive(context, intent)
+        }
+    }
+
+    override fun onUpdate(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray
+    ) {
+        if (appWidgetIds.isEmpty()) return
+        val pending = goAsync()
+        widgetScope.launch {
+            try {
+                updateWidgets(context, appWidgetManager, appWidgetIds)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle
+    ) {
+        val pending = goAsync()
+        widgetScope.launch {
+            try {
+                updateWidgets(context, appWidgetManager, intArrayOf(appWidgetId))
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    companion object {
+        private const val ACTION_TOGGLE_FOCUS = "com.cadence.app.widget.ACTION_TODAY_TOGGLE_FOCUS"
+        private const val ACTION_REFRESH = "com.cadence.app.widget.ACTION_TODAY_REFRESH"
+
+        private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        private val ROW_IDS = intArrayOf(R.id.row_app_0, R.id.row_app_1, R.id.row_app_2)
+        private val BAR_IDS = intArrayOf(R.id.bar_app_0, R.id.bar_app_1, R.id.bar_app_2)
+        private val NAME_IDS = intArrayOf(R.id.tv_app_name_0, R.id.tv_app_name_1, R.id.tv_app_name_2)
+        private val META_IDS = intArrayOf(R.id.tv_app_meta_0, R.id.tv_app_meta_1, R.id.tv_app_meta_2)
+
+        suspend fun updateAll(context: Context) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(
+                ComponentName(context, TodayDashboardWidgetReceiver::class.java)
+            )
+            if (ids.isEmpty()) return
+            updateWidgets(context, manager, ids)
+        }
+
+        private suspend fun updateWidgets(
+            context: Context,
+            manager: AppWidgetManager,
+            appWidgetIds: IntArray
+        ) {
+            val container = (context.applicationContext as? CadenceApp)?.container
+            val settings = if (container != null) {
+                container.awaitInitialHydration()
+                container.settingsStore.getCurrent()
+            } else {
+                GlobalSettings()
+            }
+            val snapshot = if (container != null) {
+                loadSnapshot(container, settings)
+            } else {
+                TodayWidgetSnapshot()
             }
 
             val nowMs = System.currentTimeMillis()
@@ -110,418 +156,360 @@ class TodayDashboardWidget : GlanceAppWidget() {
             val focusRemainingSec = settings.lockNowUntilEpochMs?.let {
                 ((it - nowMs) / 1000L).toInt().coerceAtLeast(0)
             }
+            val isDark = WidgetGraphics.isDarkTheme(context, settings.themeMode)
 
-            val donutBitmap = remember(snapshot, isFocusActive) {
-                val sliceColors = if (isFocusActive) FOCUS_SLICE_COLORS_INT else IDLE_SLICE_COLORS_INT
-                val otherColor = if (isFocusActive) 0xFF475569.toInt() else 0xFF9CA3AF.toInt()
-                val segs = ArrayList<Pair<Int, Int>>(4)
-                snapshot.topApps.take(3).forEachIndexed { idx, app ->
-                    segs.add(sliceColors[idx % sliceColors.size] to app.seconds)
-                }
-                if (snapshot.otherSec > 0) {
-                    segs.add(otherColor to snapshot.otherSec)
-                }
-                WidgetGraphics.renderDonutBitmap(segs, isFocusActive = isFocusActive)
+            val sliceColors = when {
+                isFocusActive -> WidgetGraphics.ULTRA_SLICE_COLORS
+                isDark -> WidgetGraphics.DARK_SLICE_COLORS
+                else -> WidgetGraphics.LIGHT_SLICE_COLORS
+            }
+            val otherColor = when {
+                isFocusActive -> WidgetGraphics.ULTRA_OTHER_COLOR
+                isDark -> WidgetGraphics.DARK_OTHER_COLOR
+                else -> WidgetGraphics.LIGHT_OTHER_COLOR
             }
 
-            GlanceTheme {
-                TodayDashboardContent(
-                    context = context,
-                    totalTodaySec = snapshot.totalTodaySec,
-                    topApps = snapshot.topApps.take(3),
-                    donutBitmap = donutBitmap,
-                    isFocusActive = isFocusActive,
-                    focusRemainingSec = focusRemainingSec
+            val segments = ArrayList<Pair<Int, Int>>(4)
+            snapshot.topApps.take(3).forEachIndexed { idx, app ->
+                segments.add(sliceColors[idx % sliceColors.size] to app.seconds)
+            }
+            if (snapshot.otherSec > 0) {
+                segments.add(otherColor to snapshot.otherSec)
+            }
+            val donutBitmap = WidgetGraphics.renderDonutBitmap(
+                segments = segments,
+                isFocusActive = isFocusActive,
+                isDark = isDark
+            )
+
+            val compactRv = buildCompactRemoteViews(
+                context = context,
+                snapshot = snapshot,
+                isFocusActive = isFocusActive,
+                focusRemainingSec = focusRemainingSec,
+                isDark = isDark
+            )
+            val wideRv = buildWideRemoteViews(
+                context = context,
+                layoutRes = if (isFocusActive) R.layout.widget_today_wide_ultra else R.layout.widget_today_wide,
+                snapshot = snapshot,
+                donutBitmap = donutBitmap,
+                sliceColors = sliceColors,
+                isFocusActive = isFocusActive,
+                focusRemainingSec = focusRemainingSec,
+                isDark = isDark
+            )
+            val tallRv = buildWideRemoteViews(
+                context = context,
+                layoutRes = if (isFocusActive) R.layout.widget_today_tall_ultra else R.layout.widget_today_tall,
+                snapshot = snapshot,
+                donutBitmap = donutBitmap,
+                sliceColors = sliceColors,
+                isFocusActive = isFocusActive,
+                focusRemainingSec = focusRemainingSec,
+                isDark = isDark
+            )
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val responsive = RemoteViews(
+                    mapOf(
+                        SizeF(140f, 110f) to compactRv,
+                        SizeF(230f, 110f) to wideRv,
+                        SizeF(230f, 196f) to tallRv
+                    )
                 )
+                for (id in appWidgetIds) {
+                    manager.updateAppWidget(id, responsive)
+                }
+            } else {
+                for (id in appWidgetIds) {
+                    val opts = manager.getAppWidgetOptions(id)
+                    val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
+                    val minH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 140)
+                    val chosen = when {
+                        minW < 215 -> compactRv
+                        minH >= 196 -> tallRv
+                        else -> wideRv
+                    }
+                    manager.updateAppWidget(id, chosen)
+                }
             }
         }
-    }
 
-    private suspend fun loadSnapshot(
-        container: CadenceContainer,
-        settings: GlobalSettings
-    ): TodayWidgetSnapshot {
-        val todaySummary = container.screenTime.getTodaySummary(
-            dailyResetMinute = settings.dailyResetMinute,
-            excludedPackages = settings.excludedScreenTimePackages
-        )
-        val allSlices = todaySummary.appStats.map { stat ->
-            val sec = maxOf(
-                stat.totalForegroundSec,
-                container.sessionEngine.getDailyUsage(stat.packageName).totalForegroundSec
-            )
-            val opens = maxOf(
-                stat.launchCount,
-                container.sessionEngine.getDailyUsage(stat.packageName).openCount
-            )
-            WidgetAppSlice(
-                packageName = stat.packageName,
-                label = stat.label,
-                seconds = sec,
-                opens = opens
-            )
-        }.sortedByDescending { it.seconds }
+        private fun buildWideRemoteViews(
+            context: Context,
+            layoutRes: Int,
+            snapshot: TodayWidgetSnapshot,
+            donutBitmap: Bitmap,
+            sliceColors: IntArray,
+            isFocusActive: Boolean,
+            focusRemainingSec: Int?,
+            isDark: Boolean
+        ): RemoteViews {
+            val rv = RemoteViews(context.packageName, layoutRes)
 
-        val top3 = allSlices.take(3)
-        val otherSec = allSlices.drop(3).sumOf { it.seconds }
-        val totalSec = maxOf(todaySummary.totalForegroundSec, allSlices.sumOf { it.seconds })
-
-        return TodayWidgetSnapshot(
-            totalTodaySec = totalSec,
-            topApps = top3,
-            otherSec = otherSec
-        )
-    }
-
-    companion object {
-        private val SQUARE_SIZE = DpSize(150.dp, 120.dp)
-        private val WIDE_SIZE = DpSize(240.dp, 120.dp)
-        private val TALL_SIZE = DpSize(240.dp, 240.dp)
-
-        // Exact Samsung One UI 7 Digital Wellbeing harmony (Blue, Cyan, Green)
-        private val IDLE_SLICE_COLORS_INT = intArrayOf(
-            0xFF3B7BF6.toInt(),
-            0xFF2BB5CE.toInt(),
-            0xFF4AC972.toInt()
-        )
-        // Codex Ultra luminous cosmic harmony (Indigo glow, Electric Cyan, Soft Violet)
-        private val FOCUS_SLICE_COLORS_INT = intArrayOf(
-            0xFF818CF8.toInt(),
-            0xFF38BDF8.toInt(),
-            0xFFC084FC.toInt()
-        )
-    }
-}
-
-@Composable
-private fun TodayDashboardContent(
-    context: Context,
-    totalTodaySec: Int,
-    topApps: List<WidgetAppSlice>,
-    donutBitmap: Bitmap,
-    isFocusActive: Boolean,
-    focusRemainingSec: Int?
-) {
-    val size = LocalSize.current
-    val isWide = size.width >= 215.dp
-
-    val openHomeIntent = Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-    }
-
-    // Crisp One UI frosted card when idle -> Codex Ultra cosmic glimmer & particles when Focus is on
-    val cardBg = if (isFocusActive) {
-        ColorProvider(day = Color(0xFF0E122B), night = Color(0xFF0E122B))
-    } else {
-        ColorProvider(day = Color(0xFFECF0F5), night = Color(0xFF161B26))
-    }
-    val titleFg = if (isFocusActive) {
-        ColorProvider(day = Color.White, night = Color.White)
-    } else {
-        ColorProvider(day = Color(0xFF14171F), night = Color(0xFFF5F6FA))
-    }
-    val subFg = if (isFocusActive) {
-        ColorProvider(day = Color(0xFFCBD5E1), night = Color(0xFFCBD5E1))
-    } else {
-        ColorProvider(day = Color(0xFF525B6B), night = Color(0xFF9AA3B5))
-    }
-    val activeAccentFg = ColorProvider(day = Color(0xFF7DD3FC), night = Color(0xFF7DD3FC))
-    val focusCenterBg = if (isFocusActive) {
-        ColorProvider(day = Color.White, night = Color.White)
-    } else {
-        ColorProvider(day = Color(0xFFDCE3EE), night = Color(0xFF242C3F))
-    }
-    val focusCenterFg = if (isFocusActive) {
-        ColorProvider(day = Color(0xFF25228B), night = Color(0xFF25228B))
-    } else {
-        ColorProvider(day = Color(0xFF14171F), night = Color(0xFFF5F6FA))
-    }
-    val refreshBg = if (isFocusActive) {
-        ColorProvider(day = Color(0x28FFFFFF), night = Color(0x28FFFFFF))
-    } else {
-        ColorProvider(day = Color(0x2014171F), night = Color(0x24FFFFFF))
-    }
-    val refreshFg = if (isFocusActive) {
-        ColorProvider(day = Color(0xFFE0E7FF), night = Color(0xFFE0E7FF))
-    } else {
-        ColorProvider(day = Color(0xFF525B6B), night = Color(0xFF9AA3B5))
-    }
-
-    val barColors = if (isFocusActive) {
-        listOf(
-            ColorProvider(day = Color(0xFF818CF8), night = Color(0xFF818CF8)),
-            ColorProvider(day = Color(0xFF38BDF8), night = Color(0xFF38BDF8)),
-            ColorProvider(day = Color(0xFFC084FC), night = Color(0xFFC084FC))
-        )
-    } else {
-        listOf(
-            ColorProvider(day = Color(0xFF3B7BF6), night = Color(0xFF60A5FA)),
-            ColorProvider(day = Color(0xFF2BB5CE), night = Color(0xFF38BDF8)),
-            ColorProvider(day = Color(0xFF4AC972), night = Color(0xFF4ADE80))
-        )
-    }
-
-    Box(
-        modifier = GlanceModifier
-            .fillMaxSize()
-            .cornerRadius(26.dp)
-            .background(cardBg)
-            .clickable(actionStartActivity(openHomeIntent))
-    ) {
-        // Codex Ultra Mode cosmic nebula glimmer & starry particles when Focus is active
-        if (isFocusActive) {
-            Image(
-                provider = ImageProvider(WidgetGraphics.getUltraFocusBackground()),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = GlanceModifier.fillMaxSize()
-            )
-        }
-
-        if (!isWide) {
-            // Compact 2x2: Screen time + Focus button (no lock icon)
-            Column(
-                modifier = GlanceModifier
-                    .fillMaxSize()
-                    .padding(16.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isFocusActive) {
-                        Box(
-                            modifier = GlanceModifier
-                                .size(7.dp)
-                                .cornerRadius(50.dp)
-                                .background(activeAccentFg)
-                        ) {}
-                        Spacer(modifier = GlanceModifier.width(6.dp))
-                    }
-                    Text(
-                        text = if (isFocusActive) "Focus on" else "Screen time",
-                        style = TextStyle(
-                            color = if (isFocusActive) activeAccentFg else subFg,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        maxLines = 1
-                    )
-                }
-                Spacer(modifier = GlanceModifier.height(4.dp))
-                Text(
-                    text = formatDurationSpaced(totalTodaySec),
-                    style = TextStyle(
-                        color = titleFg,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    maxLines = 1
-                )
-                if (isFocusActive && focusRemainingSec != null) {
-                    Text(
-                        text = "${formatDurationShort(focusRemainingSec)} left",
-                        style = TextStyle(color = subFg, fontSize = 12.sp),
-                        maxLines = 1
-                    )
-                }
-
-                Spacer(modifier = GlanceModifier.defaultWeight())
-
-                Box(
-                    modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .cornerRadius(50.dp)
-                        .background(focusCenterBg)
-                        .clickable(actionRunCallback<ToggleLockNowAction>())
-                        .padding(vertical = 9.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (isFocusActive) "End Focus" else "Focus",
-                        style = TextStyle(
-                            color = focusCenterFg,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        maxLines = 1
-                    )
-                }
+            val cardBgRes = when {
+                isFocusActive -> R.drawable.bg_widget_card_ultra
+                isDark -> R.drawable.bg_widget_card_dark
+                else -> R.drawable.bg_widget_card_light
             }
-            return@Box
-        }
+            val titleColor = when {
+                isFocusActive -> WidgetGraphics.ULTRA_TITLE
+                isDark -> WidgetGraphics.DARK_TITLE
+                else -> WidgetGraphics.LIGHT_TITLE
+            }
+            val subColor = when {
+                isFocusActive -> WidgetGraphics.ULTRA_SUB
+                isDark -> WidgetGraphics.DARK_SUB
+                else -> WidgetGraphics.LIGHT_SUB
+            }
+            val headerColor = if (isFocusActive) WidgetGraphics.ULTRA_ACCENT else subColor
+            val focusCircleBgRes = when {
+                isFocusActive -> R.drawable.bg_widget_circle_ultra
+                isDark -> R.drawable.bg_widget_circle_dark
+                else -> R.drawable.bg_widget_circle_light
+            }
+            val focusBtnFg = if (isFocusActive) WidgetGraphics.ULTRA_BTN_FG else titleColor
+            val refreshBgRes = if (isFocusActive || isDark) {
+                R.drawable.bg_widget_refresh_dark
+            } else {
+                R.drawable.bg_widget_refresh_light
+            }
+            val refreshTint = when {
+                isFocusActive -> 0xFFE0E7FF.toInt()
+                isDark -> WidgetGraphics.DARK_SUB
+                else -> WidgetGraphics.LIGHT_SUB
+            }
 
-        // Exact Samsung One UI 7 Digital Wellbeing 4x2 layout:
-        // Left: Screen time, airy total, compact top-3 list with colored bars + time & opens
-        // Right: Segmented donut ring with clean centered Focus button (no lock icon) + tiny refresh top-right
-        Row(
-            modifier = GlanceModifier
-                .fillMaxSize()
-                .padding(start = 20.dp, top = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Left Column: Screen time + Top 3 apps with open counts
-            Column(
-                modifier = GlanceModifier
-                    .defaultWeight()
-                    .fillMaxHeight()
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isFocusActive) {
-                        Box(
-                            modifier = GlanceModifier
-                                .size(7.dp)
-                                .cornerRadius(50.dp)
-                                .background(activeAccentFg)
-                        ) {}
-                        Spacer(modifier = GlanceModifier.width(6.dp))
-                    }
-                    val topLabel = when {
-                        isFocusActive && focusRemainingSec != null ->
-                            "Focus · ${formatDurationShort(focusRemainingSec)} left"
-                        isFocusActive -> "Focus active"
-                        else -> "Screen time"
-                    }
-                    Text(
-                        text = topLabel,
-                        style = TextStyle(
-                            color = if (isFocusActive) activeAccentFg else subFg,
-                            fontSize = 13.sp,
-                            fontWeight = if (isFocusActive) FontWeight.Bold else FontWeight.Normal
-                        ),
-                        maxLines = 1
-                    )
-                }
+            rv.setInt(R.id.widget_root, "setBackgroundResource", cardBgRes)
+            rv.setViewVisibility(R.id.focus_dot, if (isFocusActive) View.VISIBLE else View.GONE)
 
-                Spacer(modifier = GlanceModifier.height(2.dp))
+            val headerText = when {
+                isFocusActive && focusRemainingSec != null ->
+                    "Focus · ${formatDurationShort(focusRemainingSec)} left"
+                isFocusActive -> "Focus active"
+                else -> "Screen time"
+            }
+            rv.setTextViewText(R.id.tv_header, headerText)
+            rv.setTextColor(R.id.tv_header, headerColor)
 
-                Text(
-                    text = formatDurationSpaced(totalTodaySec),
-                    style = TextStyle(
-                        color = titleFg,
-                        fontSize = 29.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    maxLines = 1
-                )
+            rv.setTextViewText(R.id.tv_total_time, formatDurationSpaced(snapshot.totalTodaySec))
+            rv.setTextColor(R.id.tv_total_time, titleColor)
 
-                Spacer(modifier = GlanceModifier.defaultWeight())
+            // Top 3 apps with Cadence colored vertical pills + duration + opens count
+            val top3 = snapshot.topApps.take(3)
+            if (top3.isEmpty()) {
+                rv.setViewVisibility(R.id.tv_empty, View.VISIBLE)
+                rv.setTextColor(R.id.tv_empty, subColor)
+                ROW_IDS.forEach { rv.setViewVisibility(it, View.GONE) }
+            } else {
+                rv.setViewVisibility(R.id.tv_empty, View.GONE)
+                for (i in 0 until 3) {
+                    if (i < top3.size) {
+                        val app = top3[i]
+                        rv.setViewVisibility(ROW_IDS[i], View.VISIBLE)
+                        rv.setInt(BAR_IDS[i], "setColorFilter", sliceColors[i % sliceColors.size])
+                        rv.setTextViewText(NAME_IDS[i], app.label)
+                        rv.setTextColor(NAME_IDS[i], titleColor)
 
-                // Top 3 Apps — crisp compact Digital Wellbeing vertical bars + name + time + opens
-                if (topApps.isEmpty()) {
-                    Text(
-                        text = "No usage yet today",
-                        style = TextStyle(color = subFg, fontSize = 12.sp),
-                        maxLines = 1
-                    )
-                } else {
-                    Column(modifier = GlanceModifier.fillMaxWidth()) {
-                        topApps.forEachIndexed { idx, app ->
-                            val editIntent = Intent(context, MainActivity::class.java).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                putExtra(MainActivity.EXTRA_EDIT_PACKAGE, app.packageName)
-                            }
-                            val durStr = formatDurationShort(app.seconds)
-                            val opensStr = if (app.opens > 0) " · ${app.opens}×" else ""
-                            val shortName = if (app.label.length > 11) app.label.take(10) + "…" else app.label
-                            Row(
-                                modifier = GlanceModifier
-                                    .fillMaxWidth()
-                                    .clickable(actionStartActivity(editIntent))
-                                    .padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = GlanceModifier
-                                        .width(3.dp)
-                                        .height(14.dp)
-                                        .cornerRadius(2.dp)
-                                        .background(barColors[idx % barColors.size])
-                                ) {}
-                                Spacer(modifier = GlanceModifier.width(7.dp))
-                                Text(
-                                    text = "$shortName  $durStr$opensStr",
-                                    style = TextStyle(
-                                        color = titleFg,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Normal
-                                    ),
-                                    maxLines = 1
+                        val durStr = formatDurationShort(app.seconds)
+                        val metaSpan = SpannableStringBuilder(durStr).apply {
+                            setSpan(
+                                ForegroundColorSpan(titleColor),
+                                0,
+                                length,
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            )
+                            if (app.opens > 0) {
+                                val start = length
+                                append(" · ${app.opens}×")
+                                setSpan(
+                                    ForegroundColorSpan(subColor),
+                                    start,
+                                    length,
+                                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                                 )
                             }
                         }
+                        rv.setTextViewText(META_IDS[i], metaSpan)
+                        rv.setOnClickPendingIntent(
+                            ROW_IDS[i],
+                            editAppPendingIntent(context, app.packageName, 101 + i)
+                        )
+                    } else {
+                        rv.setViewVisibility(ROW_IDS[i], View.GONE)
                     }
                 }
             }
 
-            Spacer(modifier = GlanceModifier.width(10.dp))
+            // Donut & centered Focus / End circle (no lock icon)
+            rv.setImageViewBitmap(R.id.iv_donut, donutBitmap)
+            rv.setInt(R.id.btn_focus, "setBackgroundResource", focusCircleBgRes)
+            rv.setTextViewText(R.id.btn_focus, if (isFocusActive) "End" else "Focus")
+            rv.setTextColor(R.id.btn_focus, focusBtnFg)
 
-            // Right Column: Subtle Refresh icon top-right + Thick Segmented Donut with centered Focus button
-            Box(
-                modifier = GlanceModifier
-                    .width(126.dp)
-                    .fillMaxHeight(),
-                contentAlignment = Alignment.Center
-            ) {
-                // Thick Digital Wellbeing Donut Ring
-                Image(
-                    provider = ImageProvider(donutBitmap),
-                    contentDescription = "Screen time breakdown",
-                    modifier = GlanceModifier.size(116.dp)
+            // Corner refresh button
+            rv.setInt(R.id.btn_refresh, "setBackgroundResource", refreshBgRes)
+            rv.setInt(R.id.iv_refresh, "setColorFilter", refreshTint)
+
+            // Click actions
+            rv.setOnClickPendingIntent(R.id.widget_root, openHomePendingIntent(context, 100))
+            rv.setOnClickPendingIntent(R.id.btn_focus, actionBroadcastPendingIntent(context, ACTION_TOGGLE_FOCUS, 200))
+            rv.setOnClickPendingIntent(R.id.btn_refresh, actionBroadcastPendingIntent(context, ACTION_REFRESH, 201))
+
+            return rv
+        }
+
+        private fun buildCompactRemoteViews(
+            context: Context,
+            snapshot: TodayWidgetSnapshot,
+            isFocusActive: Boolean,
+            focusRemainingSec: Int?,
+            isDark: Boolean
+        ): RemoteViews {
+            val layoutRes = if (isFocusActive) {
+                R.layout.widget_today_compact_ultra
+            } else {
+                R.layout.widget_today_compact
+            }
+            val rv = RemoteViews(context.packageName, layoutRes)
+
+            val cardBgRes = when {
+                isFocusActive -> R.drawable.bg_widget_card_ultra
+                isDark -> R.drawable.bg_widget_card_dark
+                else -> R.drawable.bg_widget_card_light
+            }
+            val titleColor = when {
+                isFocusActive -> WidgetGraphics.ULTRA_TITLE
+                isDark -> WidgetGraphics.DARK_TITLE
+                else -> WidgetGraphics.LIGHT_TITLE
+            }
+            val subColor = when {
+                isFocusActive -> WidgetGraphics.ULTRA_SUB
+                isDark -> WidgetGraphics.DARK_SUB
+                else -> WidgetGraphics.LIGHT_SUB
+            }
+            val pillBgRes = when {
+                isFocusActive -> R.drawable.bg_widget_pill_ultra
+                isDark -> R.drawable.bg_widget_pill_dark
+                else -> R.drawable.bg_widget_pill_light
+            }
+            val pillFg = if (isFocusActive) WidgetGraphics.ULTRA_BTN_FG else 0xFFFFFFFF.toInt()
+
+            rv.setInt(R.id.widget_root, "setBackgroundResource", cardBgRes)
+            rv.setViewVisibility(R.id.focus_dot, if (isFocusActive) View.VISIBLE else View.GONE)
+            rv.setTextViewText(R.id.tv_header, if (isFocusActive) "Focus on" else "Screen time")
+            rv.setTextColor(R.id.tv_header, if (isFocusActive) WidgetGraphics.ULTRA_ACCENT else subColor)
+
+            rv.setTextViewText(R.id.tv_total_time, formatDurationSpaced(snapshot.totalTodaySec))
+            rv.setTextColor(R.id.tv_total_time, titleColor)
+
+            if (isFocusActive && focusRemainingSec != null) {
+                rv.setViewVisibility(R.id.tv_compact_sub, View.VISIBLE)
+                rv.setTextViewText(R.id.tv_compact_sub, "${formatDurationShort(focusRemainingSec)} left")
+                rv.setTextColor(R.id.tv_compact_sub, subColor)
+            } else {
+                rv.setViewVisibility(R.id.tv_compact_sub, View.GONE)
+            }
+
+            rv.setInt(R.id.btn_focus, "setBackgroundResource", pillBgRes)
+            rv.setTextViewText(R.id.btn_focus, if (isFocusActive) "End Focus" else "Focus")
+            rv.setTextColor(R.id.btn_focus, pillFg)
+
+            rv.setOnClickPendingIntent(R.id.widget_root, openHomePendingIntent(context, 100))
+            rv.setOnClickPendingIntent(R.id.btn_focus, actionBroadcastPendingIntent(context, ACTION_TOGGLE_FOCUS, 200))
+
+            return rv
+        }
+
+        private suspend fun loadSnapshot(
+            container: CadenceContainer,
+            settings: GlobalSettings
+        ): TodayWidgetSnapshot {
+            val todaySummary = container.screenTime.getTodaySummary(
+                dailyResetMinute = settings.dailyResetMinute,
+                excludedPackages = settings.excludedScreenTimePackages
+            )
+            val allSlices = todaySummary.appStats.map { stat ->
+                val sec = maxOf(
+                    stat.totalForegroundSec,
+                    container.sessionEngine.getDailyUsage(stat.packageName).totalForegroundSec
                 )
+                val opens = maxOf(
+                    stat.launchCount,
+                    container.sessionEngine.getDailyUsage(stat.packageName).openCount
+                )
+                WidgetAppSlice(
+                    packageName = stat.packageName,
+                    label = stat.label,
+                    seconds = sec,
+                    opens = opens
+                )
+            }.sortedByDescending { it.seconds }
 
-                // Subtle Samsung-style refresh button tucked in the top-right corner
-                Box(
-                    modifier = GlanceModifier.fillMaxSize(),
-                    contentAlignment = Alignment.TopEnd
-                ) {
-                    Box(
-                        modifier = GlanceModifier
-                            .size(24.dp)
-                            .cornerRadius(50.dp)
-                            .background(refreshBg)
-                            .clickable(actionRunCallback<RefreshWidgetAction>()),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(
-                            provider = ImageProvider(R.drawable.ic_cadence_refresh),
-                            contentDescription = "Refresh",
-                            colorFilter = ColorFilter.tint(refreshFg),
-                            modifier = GlanceModifier.size(14.dp)
-                        )
-                    }
-                }
+            val top3 = allSlices.take(3)
+            val otherSec = allSlices.drop(3).sumOf { it.seconds }
+            val totalSec = maxOf(todaySummary.totalForegroundSec, allSlices.sumOf { it.seconds })
 
-                // Clean centered Focus toggle inside the donut ring (topmost Z-order, NO lock icon)
-                Box(
-                    modifier = GlanceModifier
-                        .size(64.dp)
-                        .cornerRadius(50.dp)
-                        .background(focusCenterBg)
-                        .clickable(actionRunCallback<ToggleLockNowAction>()),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (isFocusActive) "End" else "Focus",
-                        style = TextStyle(
-                            color = focusCenterFg,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        maxLines = 1
-                    )
-                }
+            return TodayWidgetSnapshot(
+                totalTodaySec = totalSec,
+                topApps = top3,
+                otherSec = otherSec
+            )
+        }
+
+        private fun openHomePendingIntent(context: Context, reqCode: Int): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            return PendingIntent.getActivity(
+                context,
+                reqCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun editAppPendingIntent(context: Context, packageName: String, reqCode: Int): PendingIntent {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_EDIT_PACKAGE, packageName)
+            }
+            return PendingIntent.getActivity(
+                context,
+                reqCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun actionBroadcastPendingIntent(
+            context: Context,
+            actionName: String,
+            reqCode: Int
+        ): PendingIntent {
+            val intent = Intent(context, TodayDashboardWidgetReceiver::class.java).apply {
+                action = actionName
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                reqCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun formatDurationSpaced(totalSec: Int): String {
+            val clamped = totalSec.coerceAtLeast(0)
+            val hours = clamped / 3600
+            val mins = (clamped % 3600) / 60
+            val secs = clamped % 60
+            return when {
+                hours > 0 && mins > 0 -> "$hours h $mins m"
+                hours > 0 -> "$hours h"
+                mins > 0 -> "$mins m"
+                else -> "$secs s"
             }
         }
-    }
-}
-
-private fun formatDurationSpaced(totalSec: Int): String {
-    val clamped = totalSec.coerceAtLeast(0)
-    val hours = clamped / 3600
-    val mins = (clamped % 3600) / 60
-    val secs = clamped % 60
-    return when {
-        hours > 0 && mins > 0 -> "$hours h $mins m"
-        hours > 0 -> "$hours h"
-        mins > 0 -> "$mins m"
-        else -> "$secs s"
     }
 }

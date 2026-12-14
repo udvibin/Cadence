@@ -1,31 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="112dp"
-    android:height="112dp"
+    android:width="144dp"
+    android:height="144dp"
     android:viewportWidth="100"
     android:viewportHeight="100">
-    <!-- Blue segment (~58%): -90deg (50,11) clockwise to +120deg (20,76) -->
+    <!-- Cadence Deep Editorial Indigo (~58%) -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M50,11 A39,39 0 1,1 20,76"
-        android:strokeColor="#3B7BF6"
-        android:strokeWidth="19" />
-    <!-- Cyan segment (~14%): (20,76) to (11,50) -->
+        android:pathData="M50,12 A38,38 0 1,1 20.5,74"
+        android:strokeColor="#3A36B3"
+        android:strokeWidth="21" />
+    <!-- Cadence Deep Mineral Teal (~15%) -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M20,76 A39,39 0 0,1 11,50"
-        android:strokeColor="#2BB5CE"
-        android:strokeWidth="19" />
-    <!-- Green segment (~13%): (11,50) to (22,22) -->
+        android:pathData="M20.5,74 A38,38 0 0,1 12,50"
+        android:strokeColor="#1B7F73"
+        android:strokeWidth="21" />
+    <!-- Cadence Warm Terracotta Ochre (~13%) -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M11,50 A39,39 0 0,1 22,22"
-        android:strokeColor="#4AC972"
-        android:strokeWidth="19" />
-    <!-- Gray Other segment (~15%): (22,22) to (50,11) -->
+        android:pathData="M12,50 A38,38 0 0,1 23,23"
+        android:strokeColor="#C4732A"
+        android:strokeWidth="21" />
+    <!-- Cadence Warm Neutral Other (~14%) -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M22,22 A39,39 0 0,1 50,11"
-        android:strokeColor="#9CA3AF"
-        android:strokeWidth="19" />
+        android:pathData="M23,23 A38,38 0 0,1 50,12"
+        android:strokeColor="#A09A8E"
+        android:strokeWidth="21" />
 </vector>
