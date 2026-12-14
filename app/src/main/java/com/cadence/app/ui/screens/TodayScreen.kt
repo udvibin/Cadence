@@ -2,6 +2,7 @@ package com.cadence.app.ui.screens
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,15 +21,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BarChart
-import androidx.compose.material.icons.rounded.HourglassBottom
-import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +58,7 @@ import com.cadence.app.domain.formatDurationShort
 import com.cadence.app.ui.CadenceViewModel
 import com.cadence.app.ui.components.AppIconView
 import com.cadence.app.ui.components.CadenceCard
+import com.cadence.app.ui.components.CadenceIcons
 import com.cadence.app.ui.components.HapticDurationPickerDialog
 import com.cadence.app.ui.components.HapticPickerMode
 import com.cadence.app.ui.components.PacingPillBar
@@ -109,23 +105,9 @@ fun TodayScreen(
     var menuExpanded by remember { mutableStateOf(false) }
     var showLockNowTimerPicker by remember { mutableStateOf(false) }
 
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val lockNowActive = settings.lockNowActive &&
-        (settings.lockNowUntilEpochMs == null || settings.lockNowUntilEpochMs!! > nowMs)
-
-    LaunchedEffect(settings.lockNowActive, settings.lockNowUntilEpochMs, revision) {
-        nowMs = System.currentTimeMillis()
-        if (settings.lockNowActive && settings.lockNowUntilEpochMs != null) {
-            while (System.currentTimeMillis() < settings.lockNowUntilEpochMs!!) {
-                delay(1000L)
-                nowMs = System.currentTimeMillis()
-            }
-        }
-    }
-
     val rulesByPkg = remember(rules) { rules.associateBy { it.packageName } }
 
-    val homeAppRows = remember(rules, todaySummary, revision, nowMs) {
+    val homeAppRows = remember(rules, todaySummary, revision) {
         val list = ArrayList<HomeAppRowModel>()
         val seen = HashSet<String>()
         for (rule in rules.filter { it.isEnabled }) {
@@ -216,7 +198,7 @@ fun TodayScreen(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { viewModel.refreshPermissionsAndScreenTime() }) {
+                        IconButton(onClick = { viewModel.refreshPermissionsAndScreenTime(invalidateWeekly = true) }) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = "Refresh screen time",
@@ -225,7 +207,7 @@ fun TodayScreen(
                         }
                         IconButton(onClick = onOpenMetrics) {
                             Icon(
-                                imageVector = Icons.Rounded.BarChart,
+                                imageVector = CadenceIcons.BarChart,
                                 contentDescription = "Screen time metrics",
                                 tint = MaterialTheme.colorScheme.onSurface
                             )
@@ -274,7 +256,7 @@ fun TodayScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.WarningAmber,
+                            imageVector = CadenceIcons.WarningAmber,
                             contentDescription = null,
                             tint = CadenceColors.Amber,
                             modifier = Modifier.size(20.dp)
@@ -319,82 +301,20 @@ fun TodayScreen(
                 )
             }
 
-            // Sleek Focus Lock Bar
+            // Isolated Lock Now Bar (1-second countdown never recomposes the rest of Home)
             item {
                 val managedCount = if (settings.lockNowCustomPackages.isNotEmpty()) {
                     settings.lockNowCustomPackages.size
                 } else {
                     rules.count { it.isEnabled }
                 }
-                val lockRemSec = settings.lockNowUntilEpochMs?.let {
-                    ((it - nowMs) / 1000L).toInt().coerceAtLeast(0)
-                }
-                val bgBrush = if (lockNowActive) {
-                    Brush.linearGradient(listOf(CadenceColors.Indigo, CadenceColors.Violet))
-                } else {
-                    Brush.linearGradient(listOf(CadenceColors.Obsidian, CadenceColors.ObsidianSurface))
-                }
-                val canTap = managedCount > 0 || lockNowActive
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(bgBrush)
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (lockNowActive) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                        contentDescription = null,
-                        tint = if (lockNowActive) Color.White else CadenceColors.MintDark,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (lockNowActive) "Lock Now active" else "Lock Now",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White
-                        )
-                        val sub = when {
-                            lockNowActive && lockRemSec != null ->
-                                "Unlocks in ${formatDurationClock(lockRemSec)} · $managedCount app${if (managedCount == 1) "" else "s"}"
-                            lockNowActive ->
-                                "Locked until off · $managedCount app${if (managedCount == 1) "" else "s"}"
-                            managedCount == 0 ->
-                                "Set a timer on any app below first"
-                            else ->
-                                "1-tap lock for $managedCount paced app${if (managedCount == 1) "" else "s"}"
-                        }
-                        Text(
-                            text = sub,
-                            style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
-                            color = Color.White.copy(alpha = 0.78f)
-                        )
-                    }
-                    if (managedCount > 0) {
-                        IconButton(onClick = { showLockNowTimerPicker = true }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Timer,
-                                contentDescription = "Set Lock Now timer",
-                                tint = Color.White
-                            )
-                        }
-                    }
-                    Switch(
-                        checked = lockNowActive,
-                        enabled = canTap,
-                        onCheckedChange = { viewModel.toggleLockNow() },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = Color.White.copy(alpha = 0.35f),
-                            uncheckedThumbColor = Color.White,
-                            uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
-                            uncheckedBorderColor = Color.Transparent
-                        )
-                    )
-                }
+                LockNowBar(
+                    lockNowEnabled = settings.lockNowActive,
+                    lockNowUntilEpochMs = settings.lockNowUntilEpochMs,
+                    managedCount = managedCount,
+                    onToggle = { viewModel.toggleLockNow() },
+                    onOpenTimerPicker = { showLockNowTimerPicker = true }
+                )
             }
 
             // Apps Section directly on Warm Ivory / Midnight elevated card
@@ -426,7 +346,6 @@ fun TodayScreen(
                         homeAppRows.forEachIndexed { idx, row ->
                             HomeAppRow(
                                 row = row,
-                                nowMs = nowMs,
                                 onClick = { onEditApp(row.packageName) }
                             )
                             if (idx < homeAppRows.lastIndex) {
@@ -435,24 +354,6 @@ fun TodayScreen(
                                     color = borderCol.copy(alpha = 0.65f)
                                 )
                             }
-                        }
-
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            color = borderCol.copy(alpha = 0.65f)
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onOpenAllApps)
-                                .padding(vertical = 14.dp),
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = "Manage all installed apps",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = CadenceColors.indigoAccent()
-                            )
                         }
                     }
                 }
@@ -483,13 +384,119 @@ fun TodayScreen(
 }
 
 @Composable
+private fun LockNowBar(
+    lockNowEnabled: Boolean,
+    lockNowUntilEpochMs: Long?,
+    managedCount: Int,
+    onToggle: () -> Unit,
+    onOpenTimerPicker: () -> Unit
+) {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(lockNowEnabled, lockNowUntilEpochMs) {
+        nowMs = System.currentTimeMillis()
+        if (lockNowEnabled && lockNowUntilEpochMs != null) {
+            while (System.currentTimeMillis() < lockNowUntilEpochMs) {
+                delay(1000L)
+                nowMs = System.currentTimeMillis()
+            }
+        }
+    }
+
+    val lockNowActive = lockNowEnabled &&
+        (lockNowUntilEpochMs == null || lockNowUntilEpochMs > nowMs)
+    val lockRemSec = lockNowUntilEpochMs?.let {
+        ((it - nowMs) / 1000L).toInt().coerceAtLeast(0)
+    }
+    val bgBrush = if (lockNowActive) {
+        Brush.linearGradient(listOf(CadenceColors.Indigo, CadenceColors.Violet))
+    } else {
+        Brush.linearGradient(listOf(CadenceColors.Obsidian, CadenceColors.ObsidianSurface))
+    }
+    val canTap = managedCount > 0 || lockNowActive
+    val shape = RoundedCornerShape(20.dp)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(bgBrush)
+            .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (lockNowActive) Icons.Rounded.Lock else CadenceIcons.LockOpen,
+            contentDescription = null,
+            tint = if (lockNowActive) Color.White else CadenceColors.MintDark,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (lockNowActive) "Lock Now active" else "Lock Now",
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White
+            )
+            val sub = when {
+                lockNowActive && lockRemSec != null ->
+                    "Unlocks in ${formatDurationClock(lockRemSec)} · $managedCount app${if (managedCount == 1) "" else "s"}"
+                lockNowActive ->
+                    "Locked until off · $managedCount app${if (managedCount == 1) "" else "s"}"
+                managedCount == 0 ->
+                    "Set a timer on any app below first"
+                else ->
+                    "1-tap lock for $managedCount paced app${if (managedCount == 1) "" else "s"}"
+            }
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
+                color = Color.White.copy(alpha = 0.78f)
+            )
+        }
+        if (managedCount > 0) {
+            IconButton(onClick = onOpenTimerPicker) {
+                Icon(
+                    imageVector = CadenceIcons.Timer,
+                    contentDescription = "Set Lock Now timer",
+                    tint = Color.White
+                )
+            }
+        }
+        Switch(
+            checked = lockNowActive,
+            enabled = canTap,
+            onCheckedChange = { onToggle() },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = Color.White.copy(alpha = 0.35f),
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
+                uncheckedBorderColor = Color.Transparent
+            )
+        )
+    }
+}
+
+@Composable
 private fun HomeAppRow(
     row: HomeAppRowModel,
-    nowMs: Long,
     onClick: () -> Unit
 ) {
     val rule = row.rule
     val status = row.lockStatus
+    var rowNowMs by remember(status.unlockAtEpochMs) { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(status.isLocked, status.unlockAtEpochMs) {
+        val unlockAt = status.unlockAtEpochMs
+        if (status.isLocked && unlockAt != null) {
+            while (System.currentTimeMillis() < unlockAt) {
+                val remMs = unlockAt - System.currentTimeMillis()
+                delay(if (remMs <= 65_000L) 1000L else 15_000L)
+                rowNowMs = System.currentTimeMillis()
+            }
+        }
+    }
 
     val subtitleColor = when {
         status.isLocked && status.reason == LockReason.COOLDOWN -> CadenceColors.Amber
@@ -500,13 +507,13 @@ private fun HomeAppRow(
 
     val subtitle = when {
         status.isLocked && status.reason == LockReason.COOLDOWN -> {
-            val rem = status.unlockAtEpochMs?.let { ((it - nowMs) / 1000L).toInt().coerceAtLeast(0) }
+            val rem = status.unlockAtEpochMs?.let { ((it - rowNowMs) / 1000L).toInt().coerceAtLeast(0) }
             if (rem != null) "Cooldown · ${formatDurationShort(rem)} left" else "Cooldown active"
         }
         status.isLocked && status.reason == LockReason.DAILY_LIMIT -> "Daily limit reached"
         status.isLocked && status.reason == LockReason.SCHEDULE -> status.detailLabel
         status.isLocked && status.reason == LockReason.LOCK_NOW -> {
-            val rem = status.unlockAtEpochMs?.let { ((it - nowMs) / 1000L).toInt().coerceAtLeast(0) }
+            val rem = status.unlockAtEpochMs?.let { ((it - rowNowMs) / 1000L).toInt().coerceAtLeast(0) }
             if (rem != null) "Locked · ${formatDurationShort(rem)} left" else "Locked"
         }
         rule?.isEnabled == true -> buildString {
@@ -558,8 +565,8 @@ private fun HomeAppRow(
         Spacer(modifier = Modifier.width(12.dp))
         val trailingIcon = when {
             status.isLocked -> Icons.Rounded.Lock
-            rule?.isEnabled == true -> Icons.Rounded.HourglassBottom
-            else -> Icons.Rounded.HourglassEmpty
+            rule?.isEnabled == true -> CadenceIcons.HourglassFilled
+            else -> CadenceIcons.HourglassEmpty
         }
         val trailingTint = when {
             status.isLocked -> CadenceColors.Coral

@@ -30,9 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.HourglassBottom
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -65,6 +63,7 @@ import com.cadence.app.domain.formatDurationShort
 import com.cadence.app.service.CadenceAccessibilityService
 import com.cadence.app.ui.components.AppIconView
 import com.cadence.app.ui.components.CadenceCard
+import com.cadence.app.ui.components.CadenceIcons
 import com.cadence.app.ui.theme.CadenceColors
 import com.cadence.app.ui.theme.CadenceTheme
 import com.cadence.app.ui.theme.TabularNumStyle
@@ -205,9 +204,9 @@ private fun BlockScreen(
 
     val (accent, badgeIcon) = when (reason) {
         LockReason.LOCK_NOW -> CadenceColors.Indigo to Icons.Rounded.Lock
-        LockReason.SCHEDULE -> CadenceColors.Violet to Icons.Rounded.Schedule
-        LockReason.COOLDOWN -> CadenceColors.Amber to Icons.Rounded.HourglassBottom
-        LockReason.DAILY_LIMIT -> CadenceColors.Coral to Icons.Rounded.HourglassBottom
+        LockReason.SCHEDULE -> CadenceColors.Violet to CadenceIcons.Schedule
+        LockReason.COOLDOWN -> CadenceColors.Amber to CadenceIcons.HourglassFilled
+        LockReason.DAILY_LIMIT -> CadenceColors.Coral to CadenceIcons.HourglassFilled
     }
 
     Surface(
@@ -336,7 +335,8 @@ private fun BlockScreen(
                             .clip(RoundedCornerShape(50))
                             .clickable(onClick = onGoHome),
                         shape = RoundedCornerShape(50),
-                        color = CadenceColors.Obsidian
+                        color = CadenceColors.Obsidian,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
                     ) {
                         Row(
                             modifier = Modifier.fillMaxSize(),

@@ -1,6 +1,7 @@
 package com.cadence.app.ui
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cadence.app.CadenceApp
@@ -16,8 +17,8 @@ import com.cadence.app.domain.InstalledAppInfo
 import com.cadence.app.domain.PermissionHealth
 import com.cadence.app.domain.ReminderMode
 import com.cadence.app.domain.WeeklyScreenTimeReport
-import com.cadence.app.service.WeeklySummaryWorker
 import com.cadence.app.util.PermissionChecker
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -30,8 +31,11 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
     private val app = application as CadenceApp
     val container = app.container
 
+    val settingsOrNull: StateFlow<GlobalSettings?> = container.settingsStore.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     val settings: StateFlow<GlobalSettings> = container.settingsStore.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GlobalSettings())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, container.currentSettingsSnapshot)
 
     val rules: StateFlow<List<AppRuleEntity>> = container.database.appRuleDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -61,18 +65,25 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private var lastWeeklyFetchMs: Long = 0L
+    private var todayRefreshJob: Job? = null
+    private var weeklyRefreshJob: Job? = null
+
     init {
         refreshInstalledApps()
-        refreshScreenTime()
+        refreshTodayFast()
     }
 
     fun clearStatusMessage() {
         _statusMessage.value = null
     }
 
-    fun refreshPermissionsAndScreenTime() {
+    fun refreshPermissionsAndScreenTime(invalidateWeekly: Boolean = false) {
         _permissionHealth.value = PermissionChecker.checkHealth(app)
-        refreshScreenTime()
+        if (invalidateWeekly) {
+            lastWeeklyFetchMs = 0L
+        }
+        refreshTodayFast()
     }
 
     fun refreshInstalledApps(force: Boolean = false) {
@@ -81,17 +92,53 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun refreshScreenTime() {
-        viewModelScope.launch {
+    /**
+     * Fast single-IPC refresh of Today's screen time + off-main-thread prefetch of top visible icons.
+     */
+    fun refreshTodayFast() {
+        todayRefreshJob?.cancel()
+        todayRefreshJob = viewModelScope.launch {
             val s = container.settingsStore.getCurrent()
-            _todaySummary.value = container.screenTime.getTodaySummary(
+            val summary = container.screenTime.getTodaySummary(
                 dailyResetMinute = s.dailyResetMinute,
                 excludedPackages = s.excludedScreenTimePackages
             )
-            _weeklyReport.value = container.screenTime.getWeeklyReport(
+            _todaySummary.value = summary
+
+            val prefetchPkgs = LinkedHashSet<String>(16)
+            summary.appStats.take(12).forEach { prefetchPkgs.add(it.packageName) }
+            rules.value.take(12).forEach { prefetchPkgs.add(it.packageName) }
+            container.installedApps.prefetchIcons(prefetchPkgs)
+        }
+    }
+
+    /**
+     * Lazy-loads the 7-day Metrics report via a single 14-day UsageEvents IPC pass,
+     * cached for 60s so switching into Metrics is instant.
+     */
+    fun ensureWeeklyReportLoaded(force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && _weeklyReport.value != null && (now - lastWeeklyFetchMs) < 60_000L) {
+            return
+        }
+        weeklyRefreshJob?.cancel()
+        weeklyRefreshJob = viewModelScope.launch {
+            val s = container.settingsStore.getCurrent()
+            val report = container.screenTime.getWeeklyReport(
                 dailyResetMinute = s.dailyResetMinute,
                 excludedPackages = s.excludedScreenTimePackages
             )
+            _weeklyReport.value = report
+            lastWeeklyFetchMs = SystemClock.elapsedRealtime()
+            container.installedApps.prefetchIcons(report.topApps.take(12).map { it.packageName })
+        }
+    }
+
+    fun refreshScreenTime() {
+        lastWeeklyFetchMs = 0L
+        refreshTodayFast()
+        if (_weeklyReport.value != null) {
+            ensureWeeklyReportLoaded(force = true)
         }
     }
 
@@ -234,7 +281,7 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
     fun updateWeeklySummary(enabled: Boolean, dayOfWeek: Int, hour: Int, minute: Int) {
         viewModelScope.launch {
             container.settingsStore.setWeeklySummary(enabled, dayOfWeek, hour, minute)
-            WeeklySummaryWorker.scheduleNext(app, enabled, dayOfWeek, hour, minute)
+            container.alarmScheduler.scheduleWeeklySummary(enabled, dayOfWeek, hour, minute)
         }
     }
 

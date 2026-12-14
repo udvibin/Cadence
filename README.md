@@ -1,0 +1,120 @@
+# Cadence
+
+An ultra-lightweight, 100% offline Android screen time and intentional app-pacing upgrade to Digital Wellbeing — built in native Kotlin & Jetpack Compose.
+
+Cadence pairs all-app daily and weekly screen time analytics with **session blocks**, **grace windows**, **cooldowns**, **haptic nudges**, **scheduled lock profiles**, **one-tap Lock Now**, and **Jetpack Glance home screen widgets** — all packed into a **2.17 MB** R8-minified release APK with **zero `INTERNET` permission** and **zero background polling**.
+
+---
+
+## Key Features
+
+### Screen Time & Weekly Insights
+- **Interactive Donut Ring** — Tap any slice or legend item on the home hub to highlight its exact duration and percentage; tap the center to configure that app's timer directly.
+- **7-Day Bar Chart & Per-Day Breakdown** — Digital Wellbeing-inspired vertical bar graph with week-over-week comparison, daily average, and tap-to-inspect per-day app usage.
+- **Weekly Screen Time Summary Notification** — Automated local weekly digest summarizing total screen time, daily average, week-over-week delta, and top apps (customizable delivery day & time, plus instant preview).
+
+### Intentional Session Pacing
+- **Daily Caps + Session Blocks** — Combine a total daily limit (e.g., 45m/day) with short focused blocks (e.g., 5m per session) so you don't burn an entire day's allowance in one scroll session.
+- **Configurable Grace Window** — Briefly switching away and returning within your grace window (e.g., 10–15s) resumes the active block seamlessly instead of resetting the clock.
+- **Post-Block Cooldowns** — Optional calm cooldown period between blocks before an app unlocks again.
+- **Pre-Expiry Nudges** — Configurable lead-time reminders via gentle haptics, silent notifications, or both before a block or daily cap ends.
+
+### Lock Now, Schedules & Guardrails
+- **1-Tap Lock Now** — Immediately lock paced (or custom-selected) apps indefinitely or for a timed duration using a tactile scroll-wheel picker, from the home screen, Quick Settings tile, or Glance widget.
+- **Reusable Lock Profiles & Per-App Schedules** — Group apps onto shared schedules (includes quick **Night** and **Work** templates) with overnight span support, or attach custom lock windows to individual apps.
+- **Friction-Based Emergency Passes & Strict Mode** — Optional 10-second hold-to-unlock emergency extensions with daily pass budgets, or **Strict Mode** to disable emergency passes and block rule edits while locked.
+- **Home Screen Widgets** — Two native Jetpack Glance widgets: **Quick Lock Now** (2×1) and **Today Dashboard** (4×2).
+- **Local JSON Backup & Restore** — Export and restore all app rules, schedules, profiles, and preferences offline.
+
+### Editorial Minimal Design
+- **Warm Editorial Sand** & **Midnight Dark** themes (plus System auto) with bundled offline **Outfit** and **Plus Jakarta Sans** variable fonts.
+- **Tactile Haptic Wheel Pickers** — Scroll-wheel duration pickers firing `CLOCK_TICK` haptics instead of cluttered chip grids.
+- **Zero Fluff** — No bottom navigation bar, scrolling top headers, unboxed adaptive app icons, 3-row app timer sheet with collapsible `More options`, and a serene 6-row Settings screen.
+
+---
+
+## Performance & Size Architecture
+
+Cadence is engineered to stay imperceptible in battery usage and instant in everyday interaction:
+
+| Optimization | Implementation | Impact |
+| :--- | :--- | :--- |
+| **Tiny Release APK** | R8 full mode, resource shrinking, `en`-only resources, removed `WorkManager` & `material-icons-extended` (replaced with ~3 KB inline `CadenceIcons`) | **2.17 MB** release APK (down from 18.47 MB debug baseline) |
+| **Zero Background Polling** | `AccessibilityService` listens strictly to `typeWindowStateChanged` (`canRetrieveWindowContent="false"`); exact wakeups via `AlarmManager` only | Near-zero idle CPU & battery drain |
+| **Single-Pass Screen Time** | 14-day `UsageEvents` partitioned into previous-week + 7 daily buckets in **1 Binder IPC call** (lazy-loaded & cached 60s) | Instant Home resume & fast Metrics loads |
+| **Zero-Jank Scrolling** | Off-main-thread 96px icon decoding with 120-entry `ImageBitmap` `LruCache`, top-app prefetch, and virtualized `LazyColumn` | Smooth 60/120fps scrolling |
+| **Isolated Recomposition** | 1-second Lock Now countdown isolated inside `LockNowBar`; Startup Flow deduplication & 250ms debounced widget updates | Minimal frame work & zero redundant widget IPC |
+| **100% Offline Privacy** | Manifest intentionally declares **no `INTERNET` permission** | All data stays strictly on-device |
+
+---
+
+## Tech Stack
+
+- **Language & UI:** Kotlin, Jetpack Compose, Material 3, Custom Variable Typography (`Outfit` + `Plus Jakarta Sans`)
+- **Persistence:** Room (SQLite + KSP), Jetpack DataStore Preferences
+- **Android Platform:** `AccessibilityService`, `UsageStatsManager`, `AlarmManager`, `TileService` (Quick Settings), Jetpack Glance (`AppWidget`)
+- **Min / Target SDK:** Android 8.0 (API 26) / Android 15 (API 35)
+
+---
+
+## Build & Install
+
+### Prerequisites
+- JDK 17
+- Android SDK (API 35)
+
+### Build Commands
+```powershell
+# Run JVM unit tests (SessionEngine & ScheduleEvaluator)
+.\gradlew.bat testDebugUnitTest --no-daemon
+
+# Build R8-minified, resource-shrunk Release APK (~2.17 MB)
+.\gradlew.bat assembleRelease --no-daemon
+```
+
+The release APK is generated at:
+`app/build/outputs/apk/release/app-release.apk`
+
+### Sideload via ADB
+```powershell
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+> **Android 13+ Sideload Note (Accessibility Service):**  
+> When installing an APK outside the Play Store on Android 13+, Android restricts Accessibility access by default. To enable Cadence's app-switch detector:
+> 1. Open **Settings → Apps → Cadence → ⋮ (top right) → Allow restricted settings**.
+> 2. Open **Settings → Accessibility → Cadence** and turn it on.
+
+---
+
+## Project Structure
+
+```text
+app/src/main/java/com/cadence/app/
+├── CadenceApp.kt & CadenceContainer.kt   # Manual DI container, engine wiring & debounced widget sync
+├── data/
+│   ├── db/                               # Room entities, DAOs & CadenceDatabase
+│   ├── prefs/                            # DataStore GlobalSettings store
+│   ├── InstalledAppsRepository.kt        # Launchable apps + off-main-thread 96px ImageBitmap LruCache
+│   ├── ScreenTimeRepository.kt           # Single-pass UsageEvents daily & weekly analytics
+│   └── BackupManager.kt                  # Offline JSON export & import
+├── domain/
+│   ├── Models.kt                         # Immutable models & duration formatting helpers
+│   ├── SessionEngine.kt                  # Pure Kotlin state machine (blocks, grace, cooldowns, caps)
+│   └── ScheduleEvaluator.kt              # Day-bitmask & overnight schedule evaluation
+├── service/
+│   ├── CadenceAccessibilityService.kt    # Event-only app switch listener (no content reading)
+│   ├── AlarmScheduler.kt                 # Zero-WorkManager exact alarms (Lock Now, schedules, weekly digest)
+│   ├── CadenceReceivers.kt               # BootReceiver & CadenceAlarmReceiver
+│   ├── ReminderManager.kt                # Pre-expiry nudges, haptic patterns & Weekly Summary notification
+│   └── LockNowTileService.kt             # Quick Settings tile
+├── ui/
+│   ├── MainActivity.kt & BlockActivity.kt
+│   ├── CadenceViewModel.kt
+│   ├── components/                       # CadenceIcons, DonutRing, BarChart, HapticDurationPicker
+│   ├── screens/                          # Today, Metrics, AllApps + RuleSheet, Schedules, Settings, Onboarding
+│   └── theme/                            # Warm Sand & Midnight Dark palettes + variable font typography
+└── widget/                               # Jetpack Glance QuickLock & TodayDashboard widgets
+```
+
+For full behavioral specifications and state-machine details, see [SPEC.md](SPEC.md).

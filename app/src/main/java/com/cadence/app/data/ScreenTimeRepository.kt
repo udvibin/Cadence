@@ -97,18 +97,130 @@ class ScreenTimeRepository(
             .toLocalDate()
         val exclusions = buildExclusionSet(excludedPackages)
 
-        // Current 7 days (logicalToday - 6 days .. now)
+        // Single 14-day UsageEvents IPC pass partitioned into 8 contiguous buckets:
+        // bucket 0 = previous 7 days, buckets 1..7 = each of the 7 current logical days.
+        val boundaries = LongArray(9)
+        boundaries[0] = startOfLogicalDayEpochMs(logicalToday.minusDays(13), dailyResetMinute, zone)
+        for (i in 0..6) {
+            val day = logicalToday.minusDays((6 - i).toLong())
+            boundaries[i + 1] = startOfLogicalDayEpochMs(day, dailyResetMinute, zone)
+        }
+        boundaries[8] = maxOf(nowEpochMs, boundaries[7])
+
+        val prevDurByPkg = HashMap<String, Long>()
+        val dayDurByPkg = Array(7) { HashMap<String, Long>() }
+        val dayLaunchByPkg = Array(7) { HashMap<String, Int>() }
+
+        val manager = usageStatsManager
+        val events = if (manager != null && boundaries[8] > boundaries[0]) {
+            runCatching { manager.queryEvents(boundaries[0], boundaries[8]) }.getOrNull()
+        } else {
+            null
+        }
+
+        if (events != null) {
+            val activeStartByPkg = HashMap<String, Long>()
+            val event = UsageEvents.Event()
+
+            fun recordSpan(pkg: String, rawStart: Long, rawEnd: Long) {
+                val s = maxOf(rawStart, boundaries[0])
+                val e = minOf(rawEnd, boundaries[8])
+                if (e <= s) return
+                for (b in 0..7) {
+                    val bStart = boundaries[b]
+                    val bEnd = boundaries[b + 1]
+                    if (e <= bStart) break
+                    if (s >= bEnd) continue
+                    val overlap = minOf(e, bEnd) - maxOf(s, bStart)
+                    if (overlap > 0L) {
+                        if (b == 0) {
+                            prevDurByPkg[pkg] = (prevDurByPkg[pkg] ?: 0L) + overlap
+                        } else {
+                            val map = dayDurByPkg[b - 1]
+                            map[pkg] = (map[pkg] ?: 0L) + overlap
+                        }
+                    }
+                }
+            }
+
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val ts = event.timeStamp.coerceIn(boundaries[0], boundaries[8])
+                val type = event.eventType
+
+                val isScreenOff = type == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
+                    type == UsageEvents.Event.KEYGUARD_SHOWN
+                if (isScreenOff) {
+                    for ((openPkg, start) in activeStartByPkg) {
+                        if (ts > start) recordSpan(openPkg, start, ts)
+                    }
+                    activeStartByPkg.clear()
+                    continue
+                }
+
+                val pkg = event.packageName ?: continue
+                if (pkg in exclusions) continue
+
+                val isResume = type == UsageEvents.Event.MOVE_TO_FOREGROUND ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && type == UsageEvents.Event.ACTIVITY_RESUMED)
+                val isPause = type == UsageEvents.Event.MOVE_TO_BACKGROUND ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                        (type == UsageEvents.Event.ACTIVITY_PAUSED || type == UsageEvents.Event.ACTIVITY_STOPPED))
+
+                when {
+                    isResume -> {
+                        if (!activeStartByPkg.containsKey(pkg)) {
+                            activeStartByPkg[pkg] = ts
+                            if (ts >= boundaries[1]) {
+                                for (d in 0..6) {
+                                    if (ts < boundaries[d + 2] || d == 6) {
+                                        val launches = dayLaunchByPkg[d]
+                                        launches[pkg] = (launches[pkg] ?: 0) + 1
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    isPause -> {
+                        val start = activeStartByPkg.remove(pkg)
+                        if (start != null && ts > start) {
+                            recordSpan(pkg, start, ts)
+                        }
+                    }
+                }
+            }
+
+            // Close any session still active at nowEpochMs
+            for ((openPkg, start) in activeStartByPkg) {
+                if (boundaries[8] > start) {
+                    recordSpan(openPkg, start, boundaries[8])
+                }
+            }
+        }
+
         val dailyTotals = ArrayList<DayUsageTotal>(7)
         val weekTotalsByPkg = HashMap<String, Int>()
         val weekLaunchesByPkg = HashMap<String, Int>()
         val perDayAppStats = LinkedHashMap<String, List<AppUsageStat>>(7)
 
-        for (offset in 6 downTo 0) {
-            val day = logicalToday.minusDays(offset.toLong())
+        for (i in 0..6) {
+            val day = logicalToday.minusDays((6 - i).toLong())
             val dateKey = day.format(DateTimeFormatter.ISO_LOCAL_DATE)
-            val startMs = startOfLogicalDayEpochMs(day, dailyResetMinute, zone)
-            val endMs = if (offset == 0) nowEpochMs else startOfLogicalDayEpochMs(day.plusDays(1), dailyResetMinute, zone)
-            val dayStats = queryRangeForegroundStats(startMs, endMs, exclusions)
+            val launches = dayLaunchByPkg[i]
+            val dayStats = dayDurByPkg[i].entries
+                .asSequence()
+                .filter { it.value >= 1000L }
+                .map { (pkg, ms) ->
+                    AppUsageStat(
+                        packageName = pkg,
+                        label = installedApps.getAppLabel(pkg),
+                        totalForegroundSec = (ms / 1000L).toInt(),
+                        launchCount = launches[pkg] ?: 0
+                    )
+                }
+                .sortedByDescending { it.totalForegroundSec }
+                .toList()
             perDayAppStats[dateKey] = dayStats
             val dayTotalSec = dayStats.sumOf { it.totalForegroundSec }
             dailyTotals.add(
@@ -124,11 +236,10 @@ class ScreenTimeRepository(
             }
         }
 
-        // Previous 7 days for week-over-week comparison
-        val prevStartMs = startOfLogicalDayEpochMs(logicalToday.minusDays(13), dailyResetMinute, zone)
-        val prevEndMs = startOfLogicalDayEpochMs(logicalToday.minusDays(6), dailyResetMinute, zone)
-        val prevStats = queryRangeForegroundStats(prevStartMs, prevEndMs, exclusions)
-        val prevTotalSec = prevStats.sumOf { it.totalForegroundSec }
+        val prevTotalSec = prevDurByPkg.values
+            .asSequence()
+            .filter { it >= 1000L }
+            .sumOf { (it / 1000L).toInt() }
 
         val currentWeekTotal = dailyTotals.sumOf { it.totalForegroundSec }
         val deltaPercent = if (prevTotalSec >= 60) {

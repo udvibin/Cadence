@@ -48,14 +48,32 @@ class CadenceAlarmReceiver : BroadcastReceiver() {
                 when (action) {
                     AlarmScheduler.ACTION_LOCK_NOW_EXPIRED -> {
                         container.clearExpiredLockNowIfNeeded()
+                        WidgetUpdater.updateAll(context)
+                        LockNowTileService.requestListeningUpdate(context)
                     }
                     AlarmScheduler.ACTION_SCHEDULE_BOUNDARY -> {
                         container.sessionEngine.reevaluateCurrentForeground()
                         container.rescheduleNextScheduleAlarm()
+                        WidgetUpdater.updateAll(context)
+                        LockNowTileService.requestListeningUpdate(context)
+                    }
+                    AlarmScheduler.ACTION_WEEKLY_SUMMARY -> {
+                        val settings = container.settingsStore.getCurrent()
+                        if (settings.weeklySummaryEnabled) {
+                            val report = container.screenTime.getWeeklyReport(
+                                dailyResetMinute = settings.dailyResetMinute,
+                                excludedPackages = settings.excludedScreenTimePackages
+                            )
+                            container.reminderManager.postWeeklySummaryNotification(report)
+                            container.alarmScheduler.scheduleWeeklySummary(
+                                enabled = true,
+                                isoDayOfWeek = settings.weeklySummaryDayOfWeek,
+                                hour = settings.weeklySummaryHour,
+                                minute = settings.weeklySummaryMinute
+                            )
+                        }
                     }
                 }
-                WidgetUpdater.updateAll(context)
-                LockNowTileService.requestListeningUpdate(context)
             } finally {
                 pending.finish()
             }

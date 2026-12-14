@@ -16,8 +16,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.HourglassBottom
-import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -30,6 +28,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import com.cadence.app.domain.formatDurationShort
 import com.cadence.app.ui.CadenceViewModel
 import com.cadence.app.ui.components.AppIconView
+import com.cadence.app.ui.components.CadenceCard
+import com.cadence.app.ui.components.CadenceIcons
 import com.cadence.app.ui.components.DigitalWellbeingBarChart
 import com.cadence.app.ui.components.PacingPillBar
 import com.cadence.app.ui.components.SectionEyebrow
@@ -68,6 +69,10 @@ fun MetricsScreen(
     val weeklyReport by viewModel.weeklyReport.collectAsState()
     val rules by viewModel.rules.collectAsState()
     val rulesByPkg = remember(rules) { rules.associateBy { it.packageName } }
+
+    LaunchedEffect(Unit) {
+        viewModel.ensureWeeklyReportLoaded()
+    }
 
     val dailyTotals = weeklyReport?.dailyTotals.orEmpty()
     var selectedDayIndex by rememberSaveable(dailyTotals.size) {
@@ -113,7 +118,7 @@ fun MetricsScreen(
                             color = CadenceColors.indigoAccent()
                         )
                     }
-                    IconButton(onClick = { viewModel.refreshScreenTime() }) {
+                    IconButton(onClick = { viewModel.ensureWeeklyReportLoaded(force = true) }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
                     }
                 },
@@ -170,17 +175,20 @@ fun MetricsScreen(
                 }
             }
 
-            // Digital Wellbeing-Style Vertical Bar Graph
+            // Digital Wellbeing-Style Vertical Bar Graph on subtle elevated card
             if (dailyTotals.isNotEmpty()) {
                 item {
-                    DigitalWellbeingBarChart(
-                        dailyTotals = dailyTotals,
-                        selectedIndex = selectedDayIndex,
-                        onSelectDay = { idx ->
-                            selectedDayIndex = idx
-                            showWeeklyAggregate = false
-                        }
-                    )
+                    CadenceCard(cornerRadius = 20.dp) {
+                        DigitalWellbeingBarChart(
+                            dailyTotals = dailyTotals,
+                            selectedIndex = selectedDayIndex,
+                            onSelectDay = { idx ->
+                                selectedDayIndex = idx
+                                showWeeklyAggregate = false
+                            },
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
                 }
             }
 
@@ -246,7 +254,7 @@ fun MetricsScreen(
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Icon(
-                            imageVector = if (rule?.isEnabled == true) Icons.Rounded.HourglassBottom else Icons.Rounded.HourglassEmpty,
+                            imageVector = if (rule?.isEnabled == true) CadenceIcons.HourglassFilled else CadenceIcons.HourglassEmpty,
                             contentDescription = "Set timer",
                             tint = if (rule?.isEnabled == true) CadenceColors.indigoAccent() else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                             modifier = Modifier.size(20.dp)

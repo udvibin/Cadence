@@ -29,6 +29,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cadence.app.domain.AppThemeMode
+import com.cadence.app.domain.GlobalSettings
 import com.cadence.app.ui.screens.AllAppsScreen
 import com.cadence.app.ui.screens.AppRuleEditorSheet
 import com.cadence.app.ui.screens.MetricsScreen
@@ -50,7 +51,8 @@ class MainActivity : ComponentActivity() {
         consumeIntent(intent)
 
         setContent {
-            val settings by viewModel.settings.collectAsState()
+            val loadedSettings by viewModel.settingsOrNull.collectAsState()
+            val settings = loadedSettings ?: return@setContent
             val darkTheme = when (settings.themeMode) {
                 AppThemeMode.DARK -> true
                 AppThemeMode.LIGHT -> false
@@ -59,6 +61,7 @@ class MainActivity : ComponentActivity() {
             CadenceTheme(darkTheme = darkTheme) {
                 CadenceRoot(
                     viewModel = viewModel,
+                    settings = settings,
                     deepLinkTab = deepLinkTab.value,
                     deepLinkPackage = deepLinkPackage.value,
                     onConsumeDeepLink = {
@@ -98,11 +101,11 @@ private enum class CadenceRoute {
 @Composable
 private fun CadenceRoot(
     viewModel: CadenceViewModel,
+    settings: GlobalSettings,
     deepLinkTab: String?,
     deepLinkPackage: String?,
     onConsumeDeepLink: () -> Unit
 ) {
-    val settings by viewModel.settings.collectAsState()
     val rules by viewModel.rules.collectAsState()
     val perAppSchedules by viewModel.perAppSchedules.collectAsState()
     val permissionHealth by viewModel.permissionHealth.collectAsState()

@@ -23,16 +23,18 @@ import com.cadence.app.service.AlarmScheduler
 import com.cadence.app.service.CadenceAccessibilityService
 import com.cadence.app.service.LockNowTileService
 import com.cadence.app.service.ReminderManager
-import com.cadence.app.service.WeeklySummaryWorker
 import com.cadence.app.widget.WidgetUpdater
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -167,8 +169,7 @@ class CadenceContainer(private val appContext: Context) {
             )
             hydratedDeferred.complete(Unit)
 
-            WeeklySummaryWorker.scheduleNext(
-                context = appContext,
+            alarmScheduler.scheduleWeeklySummary(
                 enabled = settings.weeklySummaryEnabled,
                 isoDayOfWeek = settings.weeklySummaryDayOfWeek,
                 hour = settings.weeklySummaryHour,
@@ -190,7 +191,7 @@ class CadenceContainer(private val appContext: Context) {
 
     private fun observeLiveChanges() {
         scope.launch {
-            settingsStore.settingsFlow.collect { s ->
+            settingsStore.settingsFlow.drop(1).collect { s ->
                 currentSettingsSnapshot = s
                 sessionEngine.updateSettings(s)
                 alarmScheduler.scheduleLockNowExpiry(if (s.lockNowActive) s.lockNowUntilEpochMs else null)
@@ -198,7 +199,7 @@ class CadenceContainer(private val appContext: Context) {
             }
         }
         scope.launch {
-            database.appRuleDao().observeAll().collect { rules ->
+            database.appRuleDao().observeAll().drop(1).collect { rules ->
                 sessionEngine.updateRules(rules)
                 bumpStateAndWidgets()
             }
@@ -207,7 +208,7 @@ class CadenceContainer(private val appContext: Context) {
             combine(
                 database.lockProfileDao().observeAllWithDetails(),
                 database.scheduleWindowDao().observeAllPerApp()
-            ) { profiles, perApp -> profiles to perApp }.collect { (profiles, perApp) ->
+            ) { profiles, perApp -> profiles to perApp }.drop(1).collect { (profiles, perApp) ->
                 sessionEngine.updateSchedules(profiles, perApp)
                 val nextMs = ScheduleEvaluator.nextGlobalScheduleTransitionEpochMs(
                     profiles = profiles,
@@ -282,8 +283,7 @@ class CadenceContainer(private val appContext: Context) {
         clearExpiredLockNowIfNeeded()
         rescheduleNextScheduleAlarm()
         val s = settingsStore.getCurrent()
-        WeeklySummaryWorker.scheduleNext(
-            context = appContext,
+        alarmScheduler.scheduleWeeklySummary(
             enabled = s.weeklySummaryEnabled,
             isoDayOfWeek = s.weeklySummaryDayOfWeek,
             hour = s.weeklySummaryHour,
@@ -291,11 +291,18 @@ class CadenceContainer(private val appContext: Context) {
         )
     }
 
+    private var widgetUpdateJob: Job? = null
+    private val widgetLock = Any()
+
     fun bumpStateAndWidgets() {
         _engineRevision.value = _engineRevision.value + 1L
-        scope.launch {
-            WidgetUpdater.updateAll(appContext)
-            LockNowTileService.requestListeningUpdate(appContext)
+        synchronized(widgetLock) {
+            widgetUpdateJob?.cancel()
+            widgetUpdateJob = scope.launch {
+                delay(250L)
+                WidgetUpdater.updateAll(appContext)
+                LockNowTileService.requestListeningUpdate(appContext)
+            }
         }
     }
 }

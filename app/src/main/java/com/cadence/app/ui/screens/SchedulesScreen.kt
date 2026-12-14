@@ -21,9 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.WorkOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +60,8 @@ import com.cadence.app.domain.InstalledAppInfo
 import com.cadence.app.domain.ScheduleEvaluator
 import com.cadence.app.ui.CadenceViewModel
 import com.cadence.app.ui.components.AppIconView
+import com.cadence.app.ui.components.CadenceCard
+import com.cadence.app.ui.components.CadenceIcons
 import com.cadence.app.ui.components.DayOfWeekSelector
 import com.cadence.app.ui.components.SectionEyebrow
 import com.cadence.app.ui.components.SettingValueRow
@@ -118,85 +118,108 @@ fun SchedulesScreen(
                 .fillMaxSize()
                 .padding(padding),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Strict Mode Switch Row
+            // Focus Controls Card (Strict Mode + Lock Now Target Apps)
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Strict Mode", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        Text(
-                            "Disables emergency passes and locks rule edits while a lock is active",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                CadenceCard(cornerRadius = 20.dp) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Strict Mode", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "Blocks emergency passes & rule edits while locked",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Switch(
+                                checked = settings.strictModeEnabled,
+                                onCheckedChange = { viewModel.setStrictMode(it) }
+                            )
+                        }
+                        HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+                        SettingValueRow(
+                            title = "Lock Now apps",
+                            subtitle = "Choose which apps Lock Now blocks",
+                            valueText = if (settings.lockNowCustomPackages.isEmpty()) "All paced" else "${settings.lockNowCustomPackages.size} apps",
+                            onClick = { showLockNowAppPicker = true }
                         )
                     }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
-                        checked = settings.strictModeEnabled,
-                        onCheckedChange = { viewModel.setStrictMode(it) }
-                    )
                 }
-                HorizontalDivider(color = borderCol.copy(alpha = 0.6f))
             }
 
-            // Lock Now Target Apps Row
+            // Sleek Side-by-Side Quick Templates
             item {
-                SettingValueRow(
-                    title = "Lock Now target apps",
-                    subtitle = "Choose which apps Lock Now blocks",
-                    valueText = if (settings.lockNowCustomPackages.isEmpty()) "All paced" else "${settings.lockNowCustomPackages.size} apps",
-                    onClick = { showLockNowAppPicker = true }
-                )
-                HorizontalDivider(color = borderCol.copy(alpha = 0.6f))
-            }
-
-            // Quick Templates
-            item {
-                Spacer(modifier = Modifier.height(14.dp))
-                SectionEyebrow("Quick templates")
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            presetTemplate = "Night Wind-Down" to Triple(127, 23 * 60, 7 * 60)
-                            creatingNewProfile = true
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionEyebrow("Quick templates")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CadenceCard(
+                            modifier = Modifier.weight(1f),
+                            cornerRadius = 18.dp,
+                            onClick = {
+                                presetTemplate = "Night Wind-Down" to Triple(127, 23 * 60, 7 * 60)
+                                creatingNewProfile = true
+                            }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = CadenceIcons.Bedtime,
+                                    contentDescription = null,
+                                    tint = CadenceColors.Violet,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text("Night", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "11 PM – 7 AM",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                        .padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = CadenceColors.Violet, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text("Night Wind-Down", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    Text("11:00 PM – 7:00 AM", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                HorizontalDivider(color = borderCol.copy(alpha = 0.5f))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            presetTemplate = "Deep Work" to Triple(31, 9 * 60, 17 * 60)
-                            creatingNewProfile = true
+                        CadenceCard(
+                            modifier = Modifier.weight(1f),
+                            cornerRadius = 18.dp,
+                            onClick = {
+                                presetTemplate = "Deep Work" to Triple(31, 9 * 60, 17 * 60)
+                                creatingNewProfile = true
+                            }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = CadenceIcons.WorkOutline,
+                                    contentDescription = null,
+                                    tint = CadenceColors.Amber,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text("Work", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "9 AM – 5 PM · M–F",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                        .padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Rounded.WorkOutline, contentDescription = null, tint = CadenceColors.Amber, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text("Deep Work", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    Text("9:00 AM – 5:00 PM · M–F", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
-                HorizontalDivider(color = borderCol.copy(alpha = 0.6f))
             }
 
             item {
-                Spacer(modifier = Modifier.height(14.dp))
                 SectionEyebrow(
                     title = "Lock profiles",
                     trailingText = if (profiles.isEmpty()) "None" else "${profiles.size}"
@@ -209,42 +232,45 @@ fun SchedulesScreen(
                         text = "Tap + in the top right or a template above to group apps onto a shared schedule.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 12.dp)
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     )
                 }
             }
 
             items(profiles, key = { it.profile.id }) { details ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { editingProfile = details }
-                        .padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                CadenceCard(
+                    cornerRadius = 18.dp,
+                    onClick = { editingProfile = details }
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = details.profile.name,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium
-                        )
-                        val winSummary = details.windows.firstOrNull()?.let { w ->
-                            "${ScheduleEvaluator.formatMinuteOfDay(w.startMinuteOfDay)} – ${ScheduleEvaluator.formatMinuteOfDay(w.endMinuteOfDay)}"
-                        } ?: "No time window"
-                        Text(
-                            text = "$winSummary · ${details.apps.size} app${if (details.apps.size == 1) "" else "s"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = details.profile.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val winSummary = details.windows.firstOrNull()?.let { w ->
+                                "${ScheduleEvaluator.formatMinuteOfDay(w.startMinuteOfDay)} – ${ScheduleEvaluator.formatMinuteOfDay(w.endMinuteOfDay)}"
+                            } ?: "No time window"
+                            Text(
+                                text = "$winSummary · ${details.apps.size} app${if (details.apps.size == 1) "" else "s"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = details.profile.isEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.toggleProfileEnabled(details.profile.id, enabled)
+                            }
                         )
                     }
-                    Switch(
-                        checked = details.profile.isEnabled,
-                        onCheckedChange = { enabled ->
-                            viewModel.toggleProfileEnabled(details.profile.id, enabled)
-                        }
-                    )
                 }
-                HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
             }
         }
     }

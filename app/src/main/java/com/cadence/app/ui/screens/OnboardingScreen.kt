@@ -19,12 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccessibilityNew
-import androidx.compose.material.icons.rounded.BatterySaver
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -42,6 +36,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.cadence.app.domain.PermissionHealth
+import com.cadence.app.ui.components.CadenceIcons
 import com.cadence.app.ui.components.PermissionStatusRow
 import com.cadence.app.ui.theme.CadenceColors
 import com.cadence.app.util.PermissionChecker
@@ -117,7 +112,7 @@ fun OnboardingScreen(
                     title = "Usage Access",
                     subtitle = "Zero-polling daily & weekly screen time across all apps",
                     granted = health.usageAccessGranted,
-                    icon = Icons.Rounded.QueryStats,
+                    icon = CadenceIcons.QueryStats,
                     accentColor = CadenceColors.Indigo,
                     onAction = {
                         runCatching { context.startActivity(PermissionChecker.usageAccessIntent(context)) }
@@ -128,7 +123,7 @@ fun OnboardingScreen(
                     title = "Accessibility Service",
                     subtitle = "Detects app switches only — never reads screen content",
                     granted = health.accessibilityEnabled,
-                    icon = Icons.Rounded.AccessibilityNew,
+                    icon = CadenceIcons.Accessibility,
                     accentColor = CadenceColors.Cyan,
                     onAction = {
                         runCatching { context.startActivity(PermissionChecker.accessibilitySettingsIntent()) }
@@ -139,7 +134,7 @@ fun OnboardingScreen(
                     title = "Display Over Other Apps",
                     subtitle = "Shows the full-screen lock smoothly when time runs out",
                     granted = health.overlayGranted,
-                    icon = Icons.Rounded.Layers,
+                    icon = CadenceIcons.Layers,
                     accentColor = CadenceColors.Violet,
                     onAction = {
                         runCatching { context.startActivity(PermissionChecker.overlayPermissionIntent(context)) }
@@ -150,7 +145,7 @@ fun OnboardingScreen(
                     title = "Notifications",
                     subtitle = "Pre-expiry nudges & Weekly Screen Time Summary",
                     granted = health.notificationsGranted,
-                    icon = Icons.Rounded.NotificationsActive,
+                    icon = CadenceIcons.NotificationsActive,
                     accentColor = CadenceColors.Amber,
                     onAction = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -163,7 +158,7 @@ fun OnboardingScreen(
                     title = "Unrestricted Battery",
                     subtitle = "Prevents Android from pausing scheduled locks",
                     granted = health.batteryOptimizationIgnored,
-                    icon = Icons.Rounded.BatterySaver,
+                    icon = CadenceIcons.BatterySaver,
                     accentColor = CadenceColors.Mint,
                     actionLabel = "Allow",
                     onAction = {

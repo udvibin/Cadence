@@ -23,10 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.HourglassBottom
-import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -41,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,7 +72,7 @@ import com.cadence.app.domain.formatLeadTimesCsv
 import com.cadence.app.domain.parseLeadTimesCsv
 import com.cadence.app.ui.CadenceViewModel
 import com.cadence.app.ui.components.AppIconView
-import com.cadence.app.ui.components.CadenceCard
+import com.cadence.app.ui.components.CadenceIcons
 import com.cadence.app.ui.components.DayOfWeekSelector
 import com.cadence.app.ui.components.HapticDurationPickerDialog
 import com.cadence.app.ui.components.HapticPickerMode
@@ -175,10 +173,19 @@ fun AllAppsScreen(
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                item {
-                    CadenceCard(cornerRadius = 20.dp) {
-                        filtered.forEachIndexed { idx, app ->
-                            val rule = rulesByPkg[app.packageName]
+                itemsIndexed(filtered, key = { _, app -> app.packageName }) { idx, app ->
+                    val rule = rulesByPkg[app.packageName]
+                    val rowShape = when {
+                        filtered.size == 1 -> RoundedCornerShape(20.dp)
+                        idx == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                        idx == filtered.lastIndex -> RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+                        else -> RectangleShape
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = rowShape
+                    ) {
+                        Column {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -209,21 +216,16 @@ fun AllAppsScreen(
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
-                                if (rule != null) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.HourglassBottom,
-                                        contentDescription = "Paced",
-                                        tint = if (rule.isEnabled) CadenceColors.indigoAccent() else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.HourglassEmpty,
-                                        contentDescription = "Set timer",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
+                                Icon(
+                                    imageVector = if (rule != null) CadenceIcons.HourglassFilled else CadenceIcons.HourglassEmpty,
+                                    contentDescription = if (rule != null) "Paced" else "Set timer",
+                                    tint = when {
+                                        rule?.isEnabled == true -> CadenceColors.indigoAccent()
+                                        rule != null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                             if (idx < filtered.lastIndex) {
                                 HorizontalDivider(
@@ -409,7 +411,7 @@ fun AppRuleEditorSheet(
                         )
                     }
                     Icon(
-                        imageVector = if (showMoreOptions) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        imageVector = if (showMoreOptions) CadenceIcons.ExpandLess else CadenceIcons.ExpandMore,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )

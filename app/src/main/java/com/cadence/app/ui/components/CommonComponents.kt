@@ -27,9 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -39,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,7 +48,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,7 +59,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.drawable.toBitmap
 import com.cadence.app.CadenceApp
 import com.cadence.app.domain.DayUsageTotal
 import com.cadence.app.domain.ScheduleEvaluator
@@ -179,7 +176,7 @@ fun SettingValueRow(
         )
         Spacer(modifier = Modifier.width(4.dp))
         Icon(
-            imageVector = Icons.Rounded.ChevronRight,
+            imageVector = CadenceIcons.ChevronRight,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
             modifier = Modifier.size(18.dp)
@@ -230,15 +227,22 @@ fun ScreenTimeDonutRing(
 ) {
     val view = LocalView.current
     val sweepProgress = remember { Animatable(0f) }
+    var hasAnimated by remember { mutableStateOf(false) }
     val positiveSegments = remember(segments) { segments.filter { it.seconds > 0 } }
     var selectedIdx by remember(positiveSegments) { mutableStateOf<Int?>(null) }
 
-    LaunchedEffect(totalSec, positiveSegments) {
-        sweepProgress.snapTo(0f)
-        sweepProgress.animateTo(1f, animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing))
+    LaunchedEffect(positiveSegments.isNotEmpty()) {
+        if (positiveSegments.isNotEmpty() && !hasAnimated) {
+            hasAnimated = true
+            sweepProgress.snapTo(0f)
+            sweepProgress.animateTo(1f, animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing))
+        } else if (positiveSegments.isNotEmpty()) {
+            sweepProgress.snapTo(1f)
+        }
     }
 
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val innerCompassColor = CadenceColors.cardBorder().copy(alpha = 0.55f)
     val palette = CadenceColors.chartPalette()
     val segmentSum = positiveSegments.sumOf { it.seconds }.coerceAtLeast(1)
 
@@ -321,6 +325,17 @@ fun ScreenTimeDonutRing(
                     size = arcSize,
                     style = Stroke(width = baseStroke, cap = StrokeCap.Round)
                 )
+
+                // Delicate watch-dial inner compass hairline
+                val innerRadius = (arcSize.width / 2f) - (baseStroke / 2f) - 9.dp.toPx()
+                if (innerRadius > 0f) {
+                    drawCircle(
+                        color = innerCompassColor,
+                        radius = innerRadius,
+                        center = Offset(size.width / 2f, size.height / 2f),
+                        style = Stroke(width = 0.75.dp.toPx())
+                    )
+                }
 
                 if (sliceRanges.isNotEmpty()) {
                     sliceRanges.forEachIndexed { idx, (startRel, endRel) ->
@@ -586,7 +601,8 @@ fun DigitalWellbeingBarChart(
 }
 
 /**
- * Unboxed native app icon: preserves the icon's true adaptive shape without forcing a square frame.
+ * Unboxed native app icon decoded off the main thread and LRU-cached at 96px:
+ * preserves the icon's true adaptive shape without forcing a square frame or janking scroll.
  */
 @Composable
 fun AppIconView(
@@ -595,17 +611,20 @@ fun AppIconView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val bitmap = remember(packageName) {
-        val drawable = (context.applicationContext as? CadenceApp)
-            ?.container
-            ?.installedApps
-            ?.getAppIcon(packageName)
-        runCatching { drawable?.toBitmap(width = 128, height = 128)?.asImageBitmap() }.getOrNull()
+    val repo = remember(context) {
+        (context.applicationContext as? CadenceApp)?.container?.installedApps
+    }
+    val cached = remember(packageName, repo) { repo?.getCachedIconBitmap(packageName) }
+    val bitmap by produceState(initialValue = cached, key1 = packageName, key2 = repo) {
+        if (value == null && repo != null) {
+            value = repo.loadIconBitmap(packageName)
+        }
     }
 
-    if (bitmap != null) {
+    val currentBitmap = bitmap
+    if (currentBitmap != null) {
         Image(
-            bitmap = bitmap,
+            bitmap = currentBitmap,
             contentDescription = null,
             modifier = modifier.size(size)
         )
@@ -615,10 +634,10 @@ fun AppIconView(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Rounded.Apps,
+                imageVector = CadenceIcons.Apps,
                 contentDescription = null,
-                tint = CadenceColors.indigoAccent(),
-                modifier = Modifier.size(size * 0.72f)
+                tint = CadenceColors.indigoAccent().copy(alpha = 0.45f),
+                modifier = Modifier.size(size * 0.65f)
             )
         }
     }

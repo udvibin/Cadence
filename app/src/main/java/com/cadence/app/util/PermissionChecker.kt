@@ -47,12 +47,15 @@ object PermissionChecker {
     }
 
     fun isAccessibilityEnabled(context: Context): Boolean {
-        val expected = ComponentName(context, CadenceAccessibilityService::class.java).flattenToString()
+        val expected = ComponentName(context, CadenceAccessibilityService::class.java)
         val enabled = Settings.Secure.getString(
             context.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ) ?: return false
-        return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+        return enabled.split(':').any { entry ->
+            val parsed = ComponentName.unflattenFromString(entry)
+            parsed == expected || entry.equals(expected.flattenToString(), ignoreCase = true)
+        }
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
