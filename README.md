@@ -2,28 +2,30 @@
 
 An ultra-lightweight, 100% offline Android screen time and intentional app-pacing upgrade to Digital Wellbeing — built in native Kotlin & Jetpack Compose.
 
-Cadence pairs all-app daily and weekly screen time analytics with **session blocks**, **grace windows**, **cooldowns**, **haptic nudges**, **scheduled lock profiles**, **one-tap Lock Now**, and **Jetpack Glance home screen widgets** — all packed into a **2.17 MB** R8-minified release APK with **zero `INTERNET` permission** and **zero background polling**.
+Cadence pairs all-app daily and weekly screen time analytics (with **app open counts**) with **session blocks**, **grace windows**, **cooldowns**, **Mindful Pause**, **timed Focus Sessions (Allow-only & Block-selected)**, **scheduled lock profiles**, and **interactive Jetpack Glance home screen widgets** — all packed into a **~2.2 MB** R8-minified release APK with **zero `INTERNET` permission** and **zero background polling**.
 
 ---
 
 ## Key Features
 
-### Screen Time & Weekly Insights
-- **Interactive Donut Ring** — Tap any slice or legend item on the home hub to highlight its exact duration and percentage; tap the center to configure that app's timer directly.
-- **7-Day Bar Chart & Per-Day Breakdown** — Digital Wellbeing-inspired vertical bar graph with week-over-week comparison, daily average, and tap-to-inspect per-day app usage.
+### Screen Time, Open Counts & Weekly Insights
+- **Interactive Donut Ring & Open Counts** — Tap any slice or legend item on the home hub to highlight its exact duration and percentage; tap the center to configure that app's timer directly. Live daily and per-app **open counts** appear right on Home and in Metrics.
+- **Per-Activity Screen Time Engine** — Tracks per-`(package, activity)` foreground spans with cross-midnight lookback so multi-activity apps stay accurate alongside Digital Wellbeing.
+- **7-Day Bar Chart & Per-Day Breakdown** — Digital Wellbeing-inspired vertical bar graph with week-over-week comparison, daily average, open totals, and tap-to-inspect per-day app usage.
 - **Weekly Screen Time Summary Notification** — Automated local weekly digest summarizing total screen time, daily average, week-over-week delta, and top apps (customizable delivery day & time, plus instant preview).
 
-### Intentional Session Pacing
+### Intentional Session Pacing & Mindful Pause
 - **Daily Caps + Session Blocks** — Combine a total daily limit (e.g., 45m/day) with short focused blocks (e.g., 5m per session) so you don't burn an entire day's allowance in one scroll session.
+- **Mindful Pause (>10 Opens)** — Anytime you open an app more than 10 times in a day (configurable threshold & toggle in Settings), Cadence gently shows a 4-second breathing pause with your daily open count and an instant **Never mind — Go Home** exit before letting you continue.
 - **Configurable Grace Window** — Briefly switching away and returning within your grace window (e.g., 10–15s) resumes the active block seamlessly instead of resetting the clock.
 - **Post-Block Cooldowns** — Optional calm cooldown period between blocks before an app unlocks again.
 - **Pre-Expiry Nudges** — Automatic gentle haptics + heads-up notification before a block or daily cap ends, which disappears immediately as soon as you close the app.
 
-### Lock Now, Schedules & Guardrails
-- **1-Tap Lock Now** — Immediately lock paced (or custom-selected) apps indefinitely or for a timed duration using a tactile scroll-wheel picker, from the home screen, Quick Settings tile, or Glance widget.
+### Focus Mode, Schedules & Interactive Widgets
+- **Timed Focus Sessions (Allow-only & Block-selected)** — Start a `25m`, `45m`, `1h`, or custom Focus session in one tap from Home, Quick Settings, or your home screen widget. Choose **Allow only** to lock everything except your selected essentials (Phone, Settings, Launcher, Clock, Contacts, Camera & Cadence stay safety-exempt), or **Block selected** to lock only chosen distractions.
+- **Interactive Home Screen Widgets** — Two native Jetpack Glance widgets: **Cadence Focus** (responsive 2×1 / 4×1 / 4×2 with instant Lock/Unlock and `25m · 45m · 1h · +15m` controls) and **Cadence Today** (full-height screen time + opens dashboard with interactive Focus pills). Tapping the widget opens Cadence.
 - **Reusable Lock Profiles & Per-App Schedules** — Group apps onto shared schedules (includes quick **Night** and **Work** templates) with overnight span support, or attach custom lock windows to individual apps.
 - **Friction-Based Emergency Passes & Strict Mode** — Optional 10-second hold-to-unlock emergency extensions with daily pass budgets, or **Strict Mode** to disable emergency passes and block rule edits while locked.
-- **Home Screen Widgets** — Two native Jetpack Glance widgets: **Quick Lock Now** (2×1) and **Today Dashboard** (4×2).
 - **Local JSON Backup & Restore** — Export and restore all app rules, schedules, profiles, and preferences offline.
 
 ### Editorial Minimal Design
@@ -51,11 +53,11 @@ Cadence is engineered to stay imperceptible in battery usage and instant in ever
 
 | Optimization | Implementation | Impact |
 | :--- | :--- | :--- |
-| **Tiny Release APK** | R8 full mode, resource shrinking, `en`-only resources, removed `WorkManager` & `material-icons-extended` (replaced with ~3 KB inline `CadenceIcons`) | **2.17 MB** release APK (down from 18.47 MB debug baseline) |
+| **Tiny Release APK** | R8 full mode, resource shrinking, `en`-only resources, removed `WorkManager` & `material-icons-extended` (replaced with ~3 KB inline `CadenceIcons`) | **~2.20 MB** release APK (down from 18.47 MB debug baseline) |
 | **Zero Background Polling** | `AccessibilityService` listens strictly to `typeWindowStateChanged` (`canRetrieveWindowContent="false"`); exact wakeups via `AlarmManager` only | Near-zero idle CPU & battery drain |
 | **Single-Pass Screen Time** | 14-day `UsageEvents` partitioned into previous-week + 7 daily buckets in **1 Binder IPC call** (lazy-loaded & cached 60s) | Instant Home resume & fast Metrics loads |
 | **Zero-Jank Scrolling** | Off-main-thread 96px icon decoding with 120-entry `ImageBitmap` `LruCache`, top-app prefetch, and virtualized `LazyColumn` | Smooth 60/120fps scrolling |
-| **Isolated Recomposition** | 1-second Lock Now countdown isolated inside `LockNowBar`; Startup Flow deduplication & 250ms debounced widget updates | Minimal frame work & zero redundant widget IPC |
+| **Isolated Recomposition** | 1-second Focus countdown isolated inside `FocusLockCard`; synchronous widget refreshes on widget actions & 250ms debounced sync from in-app changes | Instant widget responsiveness & zero redundant IPC |
 | **100% Offline Privacy** | Manifest intentionally declares **no `INTERNET` permission** | All data stays strictly on-device |
 
 ---
@@ -80,7 +82,7 @@ Cadence is engineered to stay imperceptible in battery usage and instant in ever
 # Run JVM unit tests (SessionEngine & ScheduleEvaluator)
 .\gradlew.bat testDebugUnitTest --no-daemon
 
-# Build R8-minified, resource-shrunk Release APK (~2.17 MB)
+# Build R8-minified, resource-shrunk Release APK (~2.20 MB)
 .\gradlew.bat assembleRelease --no-daemon
 ```
 

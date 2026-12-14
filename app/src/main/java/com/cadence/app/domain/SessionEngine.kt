@@ -24,6 +24,7 @@ interface TimerScheduler {
 
 interface EngineCallback {
     fun onEnforceLock(packageName: String, status: AppLockStatus)
+    fun onTriggerMindfulPause(packageName: String, openCountToday: Int, pauseDurationSec: Int) {}
     fun onTriggerReminder(
         packageName: String,
         remainingSec: Int,
@@ -56,20 +57,28 @@ class SessionEngine(
     private var rulesByPkg: Map<String, AppRuleEntity> = emptyMap()
     private var profiles: List<LockProfileWithDetails> = emptyList()
     private var perAppSchedules: List<ScheduleWindowEntity> = emptyList()
+    private var launchableUserPackages: Set<String> = emptySet()
+    private var safetyExemptPackages: Set<String> = emptySet()
 
     private val runtimeByPkg = HashMap<String, AppRuntimeStateEntity>()
     private val usageByPkg = HashMap<String, DailyUsageEntity>()
     private var currentDateKey: String = computeDateKey(clock.epochMs(), 0)
 
-    // In-process monotonic tracking for exact foreground duration & grace window
+    // In-process monotonic tracking for exact foreground duration, grace window & mindful pause
     private var activePackage: String? = null
+    private var lastObservedPackage: String? = null
+    private var lastForegroundUserPackage: String? = null
+    private var pausePendingPackage: String? = null
+    private var pausePendingAtElapsedMs: Long = 0L
     private var activeSessionStartElapsedMs: Long = 0L
     private var activeBlockBaseSec: Int = 0
     private var activeDailyBaseSec: Int = 0
     private val firedRemindersForCurrentSegment = HashSet<Int>()
 
-    // Tracks monotonic last-background timestamp for zero-clock-skew grace window checks
+    // Tracks monotonic last-background timestamp for zero-clock-skew grace window & open debounce
     private val lastBackgroundElapsedByPkg = HashMap<String, Long>()
+    private val lastVisitEndElapsedByPkg = HashMap<String, Long>()
+    private val pauseApprovedUntilElapsedMs = HashMap<String, Long>()
 
     @Synchronized
     fun hydrate(
@@ -121,40 +130,73 @@ class SessionEngine(
         if (resetChanged) {
             checkDailyRolloverLocked()
         }
-        activePackage?.let { pkg ->
+        val pkg = activePackage ?: lastObservedPackage
+        if (pkg != null) {
             val status = evaluateLockStatusLocked(pkg)
             if (status.isLocked) {
-                stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+                if (activePackage == pkg) {
+                    stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+                }
                 callback.onEnforceLock(pkg, status)
-            } else {
+            } else if (activePackage == pkg) {
                 scheduleNextDeadlineLocked(pkg)
             }
         }
     }
 
     @Synchronized
-    fun seedDailyUsageFromSystem(statsByPkg: Map<String, Int>) {
-        if (statsByPkg.isEmpty()) return
+    fun updateDevicePackages(launchable: Set<String>, safetyExempt: Set<String>) {
+        launchableUserPackages = launchable
+        safetyExemptPackages = safetyExempt
+    }
+
+    @Synchronized
+    fun approveMindfulPause(packageName: String) {
+        if (pausePendingPackage == packageName) {
+            pausePendingPackage = null
+        }
+        pauseApprovedUntilElapsedMs[packageName] = clock.elapsedRealtimeMs() + 20_000L
+    }
+
+    @Synchronized
+    fun seedDailyUsageFromSystem(
+        statsByPkg: Map<String, Int>,
+        opensByPkg: Map<String, Int> = emptyMap()
+    ) {
+        if (statsByPkg.isEmpty() && opensByPkg.isEmpty()) return
         checkDailyRolloverLocked()
-        for ((pkg, systemSec) in statsByPkg) {
-            if (systemSec <= 0) continue
+        val allPkgs = HashSet<String>(statsByPkg.size + opensByPkg.size)
+        allPkgs.addAll(statsByPkg.keys)
+        allPkgs.addAll(opensByPkg.keys)
+        for (pkg in allPkgs) {
+            val systemSec = statsByPkg[pkg] ?: 0
+            val systemOpens = opensByPkg[pkg] ?: 0
+            if (systemSec <= 0 && systemOpens <= 0) continue
             val existing = usageByPkg[pkg] ?: DailyUsageEntity(currentDateKey, pkg)
-            if (systemSec > existing.totalForegroundSec) {
-                usageByPkg[pkg] = existing.copy(totalForegroundSec = systemSec)
+            val mergedSec = maxOf(existing.totalForegroundSec, systemSec)
+            val mergedOpens = maxOf(existing.openCount, systemOpens)
+            if (mergedSec != existing.totalForegroundSec || mergedOpens != existing.openCount) {
+                usageByPkg[pkg] = existing.copy(
+                    totalForegroundSec = mergedSec,
+                    openCount = mergedOpens
+                )
                 if (activePackage == pkg) {
                     val delta = currentActiveElapsedSecLocked()
-                    if (systemSec > activeDailyBaseSec + delta) {
-                        activeDailyBaseSec = (systemSec - delta).coerceAtLeast(0)
+                    if (mergedSec > activeDailyBaseSec + delta) {
+                        activeDailyBaseSec = (mergedSec - delta).coerceAtLeast(0)
                     }
                 }
             }
         }
-        activePackage?.let { pkg ->
+        val pkg = activePackage ?: lastObservedPackage
+        if (pkg != null) {
             val status = evaluateLockStatusLocked(pkg)
             if (status.isLocked) {
-                stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+                if (activePackage == pkg) {
+                    stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+                }
                 callback.onEnforceLock(pkg, status)
-            } else {
+            } else if (activePackage == pkg) {
                 scheduleNextDeadlineLocked(pkg)
             }
         }
@@ -194,12 +236,15 @@ class SessionEngine(
     ) {
         this.profiles = profiles
         this.perAppSchedules = perAppSchedules
-        activePackage?.let { pkg ->
+        val pkg = activePackage ?: lastObservedPackage
+        if (pkg != null) {
             val status = evaluateLockStatusLocked(pkg)
             if (status.isLocked) {
-                stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+                if (activePackage == pkg) {
+                    stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+                }
                 callback.onEnforceLock(pkg, status)
-            } else {
+            } else if (activePackage == pkg) {
                 scheduleNextDeadlineLocked(pkg)
             }
         }
@@ -225,19 +270,93 @@ class SessionEngine(
         // Same app already active -> ignore duplicate window state events
         if (activePackage == packageName) return
 
-        // Close previous active session (starts its grace window)
+        val nowElapsed = clock.elapsedRealtimeMs()
+        val prevObserved = lastObservedPackage
+
+        // Guard against consecutive same-package window events (e.g. splash -> main activity
+        // before BlockActivity renders, or internal activity transitions in unmanaged apps).
+        if (prevObserved == packageName) {
+            if (pausePendingPackage == packageName && (nowElapsed - pausePendingAtElapsedMs) < 10_000L) {
+                return
+            }
+            if (!isPackageManaged(packageName)) {
+                return
+            }
+        }
+        lastObservedPackage = packageName
+
+        // Record visit end for the previous user app (even if it wasn't paced) for open-count debounce
+        lastForegroundUserPackage?.let { prev ->
+            if (prev != packageName) {
+                lastVisitEndElapsedByPkg[prev] = nowElapsed
+            }
+        }
+
+        // Close previous active session (starts its grace window & clears reminder notification)
         if (activePackage != null) {
             stopActiveSessionLocked(commitElapsed = true, recordGraceStart = true)
         }
 
-        // Fast O(1) exit for unmanaged apps -> zero work, zero timers
-        if (!isPackageManaged(packageName)) {
+        val isTrackableUserApp = packageName !in safetyExemptPackages &&
+            (launchableUserPackages.isEmpty() || packageName in launchableUserPackages)
+
+        // Check if returning immediately after completing a Mindful Pause for this app
+        val approvedUntil = pauseApprovedUntilElapsedMs[packageName] ?: 0L
+        val isPostPauseReturn = isTrackableUserApp && nowElapsed <= approvedUntil
+        if (isPostPauseReturn) {
+            pauseApprovedUntilElapsedMs.remove(packageName)
+            if (pausePendingPackage == packageName) {
+                pausePendingPackage = null
+            }
+        }
+
+        // Track live app-open count for real user apps (debounced by 3s + distinct foreground transition)
+        var currentOpenCount = usageByPkg[packageName]?.openCount ?: 0
+        if (isTrackableUserApp) {
+            lastForegroundUserPackage = packageName
+            if (!isPostPauseReturn && prevObserved != packageName) {
+                val lastEnded = lastVisitEndElapsedByPkg[packageName]
+                val isFreshOpen = lastEnded == null || (nowElapsed - lastEnded) > 3_000L
+                if (isFreshOpen) {
+                    val existing = usageByPkg[packageName] ?: DailyUsageEntity(currentDateKey, packageName)
+                    val updated = existing.copy(openCount = existing.openCount + 1)
+                    usageByPkg[packageName] = updated
+                    currentOpenCount = updated.openCount
+                    callback.onPersistUsage(updated)
+                }
+            }
+        } else {
+            lastForegroundUserPackage = null
+        }
+
+        // Enforcement locks ALWAYS take priority over Mindful Pause
+        val managed = isPackageManaged(packageName)
+        if (managed) {
+            val lockStatus = evaluateLockStatusLocked(packageName)
+            if (lockStatus.isLocked) {
+                callback.onEnforceLock(packageName, lockStatus)
+                return
+            }
+        }
+
+        // Mindful Pause: when any real user app has been opened more than threshold times today (> 10)
+        if (isTrackableUserApp &&
+            !isPostPauseReturn &&
+            settings.mindfulPauseEnabled &&
+            currentOpenCount > settings.mindfulPauseThreshold
+        ) {
+            pausePendingPackage = packageName
+            pausePendingAtElapsedMs = nowElapsed
+            callback.onTriggerMindfulPause(
+                packageName = packageName,
+                openCountToday = currentOpenCount,
+                pauseDurationSec = settings.mindfulPauseDurationSec
+            )
             return
         }
 
-        val lockStatus = evaluateLockStatusLocked(packageName)
-        if (lockStatus.isLocked) {
-            callback.onEnforceLock(packageName, lockStatus)
+        // Fast O(1) exit for unmanaged apps -> zero timers needed
+        if (!managed) {
             return
         }
 
@@ -250,6 +369,12 @@ class SessionEngine(
      */
     @Synchronized
     fun onScreenOff() {
+        lastForegroundUserPackage?.let { prev ->
+            lastVisitEndElapsedByPkg[prev] = clock.elapsedRealtimeMs()
+        }
+        lastObservedPackage = null
+        lastForegroundUserPackage = null
+        pausePendingPackage = null
         if (activePackage != null) {
             stopActiveSessionLocked(commitElapsed = true, recordGraceStart = true)
         }
@@ -261,12 +386,14 @@ class SessionEngine(
     @Synchronized
     fun reevaluateCurrentForeground() {
         checkDailyRolloverLocked()
-        val pkg = activePackage ?: return
+        val pkg = activePackage ?: lastObservedPackage ?: return
         val status = evaluateLockStatusLocked(pkg)
         if (status.isLocked) {
-            stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+            if (activePackage == pkg) {
+                stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+            }
             callback.onEnforceLock(pkg, status)
-        } else {
+        } else if (activePackage == pkg) {
             scheduleNextDeadlineLocked(pkg)
         }
     }
@@ -633,13 +760,14 @@ class SessionEngine(
         val remainingPasses = (maxPasses - usage.emergencyPassesUsed).coerceAtLeast(0)
         val canEmergency = !settings.strictModeEnabled && remainingPasses > 0
 
-        // Priority 1: Manual "Lock Now"
+        // Priority 1: Focus Session (Blocklist or Allowlist)
         if (isLockNowActiveAndUnexpiredLocked() && isCoveredByLockNowLocked(packageName)) {
             val until = settings.lockNowUntilEpochMs
-            val detail = if (until != null) {
-                "Focus lock active"
-            } else {
-                "Locked manually until turned off"
+            val detail = when {
+                settings.lockNowAllowlistMode && until != null -> "Deep Focus — only allowed apps open"
+                settings.lockNowAllowlistMode -> "Deep Focus until turned off"
+                until != null -> "Focus session active"
+                else -> "Locked until Focus is turned off"
             }
             return AppLockStatus(
                 isLocked = true,
@@ -717,11 +845,16 @@ class SessionEngine(
     }
 
     private fun isCoveredByLockNowLocked(packageName: String): Boolean {
-        return if (settings.lockNowCustomPackages.isNotEmpty()) {
+        if (packageName in safetyExemptPackages) return false
+        return if (settings.lockNowAllowlistMode) {
+            // Allowlist mode ("Allow only selected"): lock EVERY user-launchable app NOT in allowed list
+            val isLaunchable = launchableUserPackages.isEmpty() || packageName in launchableUserPackages
+            isLaunchable && packageName !in settings.lockNowAllowedPackages
+        } else if (settings.lockNowCustomPackages.isNotEmpty()) {
             packageName in settings.lockNowCustomPackages
         } else {
             rulesByPkg[packageName]?.isEnabled == true ||
-                profiles.any { it.apps.any { a -> a.packageName == packageName } }
+                profiles.any { it.profile.isEnabled && it.apps.any { a -> a.packageName == packageName } }
         }
     }
 

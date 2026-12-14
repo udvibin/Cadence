@@ -146,9 +146,19 @@ fun SchedulesScreen(
                         }
                         HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
                         SettingValueRow(
-                            title = "Lock Now apps",
-                            subtitle = "Choose which apps Lock Now blocks",
-                            valueText = if (settings.lockNowCustomPackages.isEmpty()) "All paced" else "${settings.lockNowCustomPackages.size} apps",
+                            title = "Focus mode apps",
+                            subtitle = if (settings.lockNowAllowlistMode) {
+                                "Allow-only: locks everything except selected apps"
+                            } else {
+                                "Block-selected: locks only chosen apps"
+                            },
+                            valueText = if (settings.lockNowAllowlistMode) {
+                                "${settings.lockNowAllowedPackages.size} allowed"
+                            } else if (settings.lockNowCustomPackages.isEmpty()) {
+                                "All paced"
+                            } else {
+                                "${settings.lockNowCustomPackages.size} blocked"
+                            },
                             onClick = { showLockNowAppPicker = true }
                         )
                     }
@@ -308,14 +318,15 @@ fun SchedulesScreen(
     }
 
     if (showLockNowAppPicker) {
-        MultiAppPickerDialog(
-            title = "Lock Now target apps",
-            subtitle = "Leave empty to lock all apps that have Cadence rules/profiles.",
+        FocusConfigSheet(
+            initialAllowlistMode = settings.lockNowAllowlistMode,
+            initialBlockedPackages = settings.lockNowCustomPackages,
+            initialAllowedPackages = settings.lockNowAllowedPackages,
             installedApps = installedApps,
-            initialSelected = settings.lockNowCustomPackages,
+            strictLocked = settings.strictModeEnabled && settings.lockNowActive,
             onDismiss = { showLockNowAppPicker = false },
-            onConfirm = {
-                viewModel.setLockNowCustomPackages(it)
+            onSave = { allowlistMode, blocked, allowed ->
+                viewModel.setFocusConfig(allowlistMode, blocked, allowed)
                 showLockNowAppPicker = false
             }
         )

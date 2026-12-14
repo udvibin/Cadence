@@ -44,7 +44,12 @@ class BackupManager(
                 put("weeklySummaryHour", settings.weeklySummaryHour)
                 put("weeklySummaryMinute", settings.weeklySummaryMinute)
                 put("excludedScreenTimePackages", JSONArray(settings.excludedScreenTimePackages.toList()))
+                put("lockNowAllowlistMode", settings.lockNowAllowlistMode)
                 put("lockNowCustomPackages", JSONArray(settings.lockNowCustomPackages.toList()))
+                put("lockNowAllowedPackages", JSONArray(settings.lockNowAllowedPackages.toList()))
+                put("mindfulPauseEnabled", settings.mindfulPauseEnabled)
+                put("mindfulPauseThreshold", settings.mindfulPauseThreshold)
+                put("mindfulPauseDurationSec", settings.mindfulPauseDurationSec)
             })
 
             put("rules", JSONArray().apply {
@@ -115,6 +120,10 @@ class BackupManager(
                 val arr = s.optJSONArray("lockNowCustomPackages")
                 if (arr != null) for (i in 0 until arr.length()) add(arr.getString(i))
             }
+            val lockNowAllowed = buildSet {
+                val arr = s.optJSONArray("lockNowAllowedPackages")
+                if (arr != null) for (i in 0 until arr.length()) add(arr.getString(i))
+            }
             settingsStore.applyImportedSettings(
                 current.copy(
                     strictModeEnabled = s.optBoolean("strictModeEnabled", current.strictModeEnabled),
@@ -131,7 +140,12 @@ class BackupManager(
                     weeklySummaryHour = s.optInt("weeklySummaryHour", current.weeklySummaryHour),
                     weeklySummaryMinute = s.optInt("weeklySummaryMinute", current.weeklySummaryMinute),
                     excludedScreenTimePackages = excluded,
-                    lockNowCustomPackages = lockNowCustom
+                    lockNowAllowlistMode = s.optBoolean("lockNowAllowlistMode", current.lockNowAllowlistMode),
+                    lockNowCustomPackages = lockNowCustom,
+                    lockNowAllowedPackages = lockNowAllowed,
+                    mindfulPauseEnabled = s.optBoolean("mindfulPauseEnabled", current.mindfulPauseEnabled),
+                    mindfulPauseThreshold = s.optInt("mindfulPauseThreshold", current.mindfulPauseThreshold),
+                    mindfulPauseDurationSec = s.optInt("mindfulPauseDurationSec", current.mindfulPauseDurationSec)
                 )
             )
         }

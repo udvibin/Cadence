@@ -70,7 +70,8 @@ data class DailyUsageEntity(
     val packageName: String,
     val totalForegroundSec: Int = 0,
     val blocksCompleted: Int = 0,
-    val emergencyPassesUsed: Int = 0
+    val emergencyPassesUsed: Int = 0,
+    val openCount: Int = 0
 )
 
 @Entity(tableName = "app_runtime_state")

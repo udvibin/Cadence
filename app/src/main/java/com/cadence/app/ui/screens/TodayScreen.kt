@@ -12,26 +12,39 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cadence.app.data.db.AppRuleEntity
 import com.cadence.app.domain.AppLockStatus
+import com.cadence.app.domain.InstalledAppInfo
 import com.cadence.app.domain.LockReason
 import com.cadence.app.domain.formatDurationClock
 import com.cadence.app.domain.formatDurationShort
@@ -74,16 +88,17 @@ private data class HomeAppRowModel(
     val packageName: String,
     val label: String,
     val usedTodaySec: Int,
+    val opensToday: Int,
     val rule: AppRuleEntity?,
     val lockStatus: AppLockStatus
 )
 
 /**
- * Stylised Digital Wellbeing-inspired Hub:
+ * Editorial Digital Wellbeing-inspired Hub:
  * - Scrolling header (never fixed) with Refresh left of Trend Graph icon + 3-dot overflow.
- * - Warm Sand / Midnight Obsidian surface with subtle top aurora atmosphere.
- * - Clickable multi-segment donut ring.
- * - Sleek Focus Lock strip + Apps section directly on an elevated ivory/slate card.
+ * - Architectural clickable donut ring with live open counts.
+ * - Reimagined Focus card supporting BOTH Allow-only (Deep Focus) and Block-selected modes + 1-tap timers.
+ * - Apps section directly on an elevated warm ivory / midnight card.
  */
 @Composable
 fun TodayScreen(
@@ -97,12 +112,14 @@ fun TodayScreen(
     val settings by viewModel.settings.collectAsState()
     val rules by viewModel.rules.collectAsState()
     val profiles by viewModel.profiles.collectAsState()
+    val installedApps by viewModel.installedApps.collectAsState()
     val todaySummary by viewModel.todaySummary.collectAsState()
     val health by viewModel.permissionHealth.collectAsState()
     val revision by viewModel.engineRevision.collectAsState()
 
     var menuExpanded by remember { mutableStateOf(false) }
-    var showLockNowTimerPicker by remember { mutableStateOf(false) }
+    var showFocusTimerPicker by remember { mutableStateOf(false) }
+    var showFocusConfigSheet by remember { mutableStateOf(false) }
 
     val rulesByPkg = remember(rules) { rules.associateBy { it.packageName } }
 
@@ -116,6 +133,7 @@ fun TodayScreen(
                     packageName = rule.packageName,
                     label = viewModel.container.installedApps.getAppLabel(rule.packageName),
                     usedTodaySec = viewModel.getTrackedUsedTodaySec(rule.packageName),
+                    opensToday = viewModel.getTrackedOpensToday(rule.packageName),
                     rule = rule,
                     lockStatus = viewModel.evaluateLockStatus(rule.packageName)
                 )
@@ -129,8 +147,9 @@ fun TodayScreen(
                         packageName = stat.packageName,
                         label = stat.label,
                         usedTodaySec = stat.totalForegroundSec,
+                        opensToday = maxOf(stat.launchCount, viewModel.getTrackedOpensToday(stat.packageName)),
                         rule = rulesByPkg[stat.packageName],
-                        lockStatus = AppLockStatus(isLocked = false)
+                        lockStatus = viewModel.evaluateLockStatus(stat.packageName)
                     )
                 )
             }
@@ -251,10 +270,11 @@ fun TodayScreen(
                 }
             }
 
-            // Interactive Clickable Donut Ring (grouped cleanly: Top 3–4 + Other)
+            // Architectural Clickable Donut Ring (Top 3–4 + Other + total opens)
             item {
                 val totalToday = todaySummary?.totalForegroundSec ?: 0
                 val appStats = todaySummary?.appStats.orEmpty()
+                val totalOpens = remember(appStats) { appStats.sumOf { it.launchCount } }
                 val ringSegments = remember(appStats, totalToday) {
                     if (appStats.size <= 4) {
                         appStats.map {
@@ -276,10 +296,10 @@ fun TodayScreen(
                         if (restSec > 0) top + RingSegment(null, "Other", restSec) else top
                     }
                 }
-                val subtitle = if (health.usageAccessGranted) {
-                    "Today · ${appStats.size} app${if (appStats.size == 1) "" else "s"}"
-                } else {
-                    "Grant Usage Access"
+                val subtitle = when {
+                    !health.usageAccessGranted -> "Grant Usage Access"
+                    totalOpens > 0 -> "Today · $totalOpens open${if (totalOpens == 1) "" else "s"}"
+                    else -> "Today · ${appStats.size} app${if (appStats.size == 1) "" else "s"}"
                 }
 
                 ScreenTimeDonutRing(
@@ -290,9 +310,9 @@ fun TodayScreen(
                 )
             }
 
-            // Isolated Lock Now Bar (1-second countdown never recomposes the rest of Home)
+            // Reimagined Focus Card (Allow-only OR Block-selected + 1-tap timed Focus sessions)
             item {
-                val managedCount = remember(settings.lockNowCustomPackages, rules, profiles) {
+                val blockedCount = remember(settings.lockNowCustomPackages, rules, profiles) {
                     if (settings.lockNowCustomPackages.isNotEmpty()) {
                         settings.lockNowCustomPackages.size
                     } else {
@@ -304,12 +324,35 @@ fun TodayScreen(
                         pkgs.size
                     }
                 }
-                LockNowBar(
-                    lockNowEnabled = settings.lockNowActive,
-                    lockNowUntilEpochMs = settings.lockNowUntilEpochMs,
-                    managedCount = managedCount,
-                    onToggle = { viewModel.toggleLockNow() },
-                    onOpenTimerPicker = { showLockNowTimerPicker = true }
+                FocusLockCard(
+                    focusEnabled = settings.lockNowActive,
+                    focusUntilEpochMs = settings.lockNowUntilEpochMs,
+                    allowlistMode = settings.lockNowAllowlistMode,
+                    allowedCount = settings.lockNowAllowedPackages.size,
+                    blockedCount = blockedCount,
+                    onToggle = {
+                        if (!settings.lockNowActive && !settings.lockNowAllowlistMode && blockedCount == 0) {
+                            showFocusConfigSheet = true
+                        } else {
+                            viewModel.toggleLockNow()
+                        }
+                    },
+                    onStartTimed = { mins ->
+                        if (!settings.lockNowAllowlistMode && blockedCount == 0) {
+                            showFocusConfigSheet = true
+                        } else {
+                            viewModel.toggleLockNow(durationMinutes = mins)
+                        }
+                    },
+                    onExtend15m = { viewModel.extendLockNow(15) },
+                    onOpenTimerPicker = {
+                        if (!settings.lockNowAllowlistMode && blockedCount == 0) {
+                            showFocusConfigSheet = true
+                        } else {
+                            showFocusTimerPicker = true
+                        }
+                    },
+                    onConfigureApps = { showFocusConfigSheet = true }
                 )
             }
 
@@ -359,116 +402,406 @@ fun TodayScreen(
         }
     }
 
-    if (showLockNowTimerPicker) {
+    if (showFocusTimerPicker) {
         HapticDurationPickerDialog(
-            title = "Lock Now duration",
+            title = "Focus duration",
             mode = HapticPickerMode.HOURS_MINUTES,
             initialValue = 30 * 60,
             minValue = 60,
             maxValue = 8 * 3600,
             clearButtonLabel = "Until off",
-            onDismiss = { showLockNowTimerPicker = false },
+            onDismiss = { showFocusTimerPicker = false },
             onClear = {
                 viewModel.toggleLockNow(durationMinutes = 0)
-                showLockNowTimerPicker = false
+                showFocusTimerPicker = false
             },
             onConfirm = { sec ->
                 val mins = (sec / 60).coerceAtLeast(1)
                 viewModel.toggleLockNow(durationMinutes = mins)
-                showLockNowTimerPicker = false
+                showFocusTimerPicker = false
+            }
+        )
+    }
+
+    if (showFocusConfigSheet) {
+        FocusConfigSheet(
+            initialAllowlistMode = settings.lockNowAllowlistMode,
+            initialBlockedPackages = settings.lockNowCustomPackages,
+            initialAllowedPackages = settings.lockNowAllowedPackages,
+            installedApps = installedApps,
+            strictLocked = settings.strictModeEnabled && settings.lockNowActive,
+            onDismiss = { showFocusConfigSheet = false },
+            onSave = { allowlistMode, blocked, allowed ->
+                viewModel.setFocusConfig(allowlistMode, blocked, allowed)
+                showFocusConfigSheet = false
             }
         )
     }
 }
 
 @Composable
-private fun LockNowBar(
-    lockNowEnabled: Boolean,
-    lockNowUntilEpochMs: Long?,
-    managedCount: Int,
+private fun FocusLockCard(
+    focusEnabled: Boolean,
+    focusUntilEpochMs: Long?,
+    allowlistMode: Boolean,
+    allowedCount: Int,
+    blockedCount: Int,
     onToggle: () -> Unit,
-    onOpenTimerPicker: () -> Unit
+    onStartTimed: (Int) -> Unit,
+    onExtend15m: () -> Unit,
+    onOpenTimerPicker: () -> Unit,
+    onConfigureApps: () -> Unit
 ) {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(lockNowEnabled, lockNowUntilEpochMs) {
+    LaunchedEffect(focusEnabled, focusUntilEpochMs) {
         nowMs = System.currentTimeMillis()
-        if (lockNowEnabled && lockNowUntilEpochMs != null) {
-            while (System.currentTimeMillis() < lockNowUntilEpochMs) {
+        if (focusEnabled && focusUntilEpochMs != null) {
+            while (System.currentTimeMillis() < focusUntilEpochMs) {
                 delay(1000L)
                 nowMs = System.currentTimeMillis()
             }
         }
     }
 
-    val lockNowActive = lockNowEnabled &&
-        (lockNowUntilEpochMs == null || lockNowUntilEpochMs > nowMs)
-    val lockRemSec = lockNowUntilEpochMs?.let {
+    val focusActive = focusEnabled &&
+        (focusUntilEpochMs == null || focusUntilEpochMs > nowMs)
+    val remSec = focusUntilEpochMs?.let {
         ((it - nowMs) / 1000L).toInt().coerceAtLeast(0)
     }
-    val bgColor = if (lockNowActive) CadenceColors.lockNowActiveBg() else CadenceColors.Obsidian
-    val canTap = managedCount > 0 || lockNowActive
+    val bgColor = if (focusActive) CadenceColors.lockNowActiveBg() else CadenceColors.Obsidian
     val shape = RoundedCornerShape(20.dp)
 
-    Row(
+    val scopeDesc = if (allowlistMode) {
+        if (allowedCount == 0) "Deep Focus · essentials only"
+        else "Allow only $allowedCount app${if (allowedCount == 1) "" else "s"}"
+    } else {
+        if (blockedCount == 0) "Pick apps or switch to Allow-only"
+        else "Lock $blockedCount app${if (blockedCount == 1) "" else "s"}"
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(bgColor)
             .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = if (lockNowActive) Icons.Rounded.Lock else CadenceIcons.LockOpen,
-            contentDescription = null,
-            tint = if (lockNowActive) Color.White else CadenceColors.MintDark,
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (lockNowActive) "Lock Now active" else "Lock Now",
-                style = MaterialTheme.typography.titleMedium,
-                color = Color.White
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onConfigureApps)
+                .padding(start = 18.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (focusActive) Icons.Rounded.Lock else CadenceIcons.LockOpen,
+                contentDescription = null,
+                tint = if (focusActive) Color.White else CadenceColors.MintDark,
+                modifier = Modifier.size(22.dp)
             )
-            val sub = when {
-                lockNowActive && lockRemSec != null ->
-                    "Unlocks in ${formatDurationClock(lockRemSec)} · $managedCount app${if (managedCount == 1) "" else "s"}"
-                lockNowActive ->
-                    "Locked until off · $managedCount app${if (managedCount == 1) "" else "s"}"
-                managedCount == 0 ->
-                    "Set a timer on any app below first"
-                else ->
-                    "1-tap lock for $managedCount paced app${if (managedCount == 1) "" else "s"}"
-            }
-            Text(
-                text = sub,
-                style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
-                color = Color.White.copy(alpha = 0.78f)
-            )
-        }
-        if (managedCount > 0) {
-            IconButton(onClick = onOpenTimerPicker) {
-                Icon(
-                    imageVector = CadenceIcons.Timer,
-                    contentDescription = "Set Lock Now timer",
-                    tint = Color.White
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (focusActive) "Focus active" else "Focus",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White
+                )
+                val sub = when {
+                    focusActive && remSec != null -> "${formatDurationClock(remSec)} left · $scopeDesc"
+                    focusActive -> "Until turned off · $scopeDesc"
+                    else -> "$scopeDesc · Tap to edit"
+                }
+                Text(
+                    text = sub,
+                    style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
+                    color = Color.White.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-        }
-        Switch(
-            checked = lockNowActive,
-            enabled = canTap,
-            onCheckedChange = { onToggle() },
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = Color.White.copy(alpha = 0.35f),
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
-                uncheckedBorderColor = Color.Transparent
+            Spacer(modifier = Modifier.width(8.dp))
+            Switch(
+                checked = focusActive,
+                onCheckedChange = { onToggle() },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = Color.White.copy(alpha = 0.35f),
+                    uncheckedThumbColor = Color.White,
+                    uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
+                    uncheckedBorderColor = Color.Transparent
+                )
             )
+        }
+
+        HorizontalDivider(color = Color.White.copy(alpha = 0.09f))
+
+        // Interactive quick duration bar right inside the Focus card
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (focusActive) {
+                FocusMiniChip(label = "+15m", onClick = onExtend15m, modifier = Modifier.weight(1f))
+                FocusMiniChip(label = "Set time", onClick = onOpenTimerPicker, modifier = Modifier.weight(1f))
+                FocusMiniChip(label = "Apps", onClick = onConfigureApps, modifier = Modifier.weight(1f))
+            } else {
+                FocusMiniChip(label = "25m", onClick = { onStartTimed(25) }, modifier = Modifier.weight(1f))
+                FocusMiniChip(label = "45m", onClick = { onStartTimed(45) }, modifier = Modifier.weight(1f))
+                FocusMiniChip(label = "1h", onClick = { onStartTimed(60) }, modifier = Modifier.weight(1f))
+                FocusMiniChip(label = "Custom", onClick = onOpenTimerPicker, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FocusMiniChip(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.11f))
+            .clickable(onClick = onClick)
+            .padding(vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle),
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White
         )
+    }
+}
+
+/**
+ * Clean bottom sheet for configuring Focus Mode:
+ * Switch effortlessly between "Allow only" (locks everything EXCEPT essentials you pick)
+ * and "Block selected" (locks only the specific apps you pick).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FocusConfigSheet(
+    initialAllowlistMode: Boolean,
+    initialBlockedPackages: Set<String>,
+    initialAllowedPackages: Set<String>,
+    installedApps: List<InstalledAppInfo>,
+    strictLocked: Boolean = false,
+    onDismiss: () -> Unit,
+    onSave: (allowlistMode: Boolean, blockedPackages: Set<String>, allowedPackages: Set<String>) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var allowlistMode by remember { mutableStateOf(initialAllowlistMode) }
+    var blockedPkgs by remember { mutableStateOf(initialBlockedPackages) }
+    var allowedPkgs by remember { mutableStateOf(initialAllowedPackages) }
+    var search by remember { mutableStateOf("") }
+
+    val activeSet = if (allowlistMode) allowedPkgs else blockedPkgs
+    val filteredApps = remember(installedApps, search, activeSet) {
+        installedApps
+            .filter { search.isBlank() || it.label.contains(search, ignoreCase = true) }
+            .sortedWith(
+                compareByDescending<InstalledAppInfo> { it.packageName in activeSet }
+                    .thenBy { it.label.lowercase() }
+            )
+    }
+
+    val borderCol = CadenceColors.cardBorder()
+    val accent = CadenceColors.indigoAccent()
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 650.dp)
+                .padding(horizontal = 20.dp)
+        ) {
+            Text(
+                text = "Focus apps",
+                style = MaterialTheme.typography.titleLarge
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 2-Mode Segmented Switch: Allow only vs Block selected
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                FocusModeTab(
+                    label = "Allow only",
+                    selected = allowlistMode,
+                    enabled = !strictLocked,
+                    onClick = { allowlistMode = true },
+                    modifier = Modifier.weight(1f)
+                )
+                FocusModeTab(
+                    label = "Block selected",
+                    selected = !allowlistMode,
+                    enabled = !strictLocked,
+                    onClick = { allowlistMode = false },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (allowlistMode) {
+                    "Locks every app EXCEPT the ones checked below. Phone, Settings, and Cadence stay accessible."
+                } else {
+                    "Locks only the apps checked below (or all paced apps if none are checked)."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Search apps…") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.background,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.background,
+                    focusedBorderColor = accent,
+                    unfocusedBorderColor = borderCol
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .heightIn(max = 330.dp)
+            ) {
+                items(filteredApps, key = { it.packageName }) { app ->
+                    val checked = app.packageName in activeSet
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !strictLocked) {
+                                if (allowlistMode) {
+                                    allowedPkgs = if (checked) allowedPkgs - app.packageName else allowedPkgs + app.packageName
+                                } else {
+                                    blockedPkgs = if (checked) blockedPkgs - app.packageName else blockedPkgs + app.packageName
+                                }
+                            }
+                            .padding(vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            enabled = !strictLocked,
+                            onCheckedChange = { isChecked ->
+                                if (allowlistMode) {
+                                    allowedPkgs = if (isChecked) allowedPkgs + app.packageName else allowedPkgs - app.packageName
+                                } else {
+                                    blockedPkgs = if (isChecked) blockedPkgs + app.packageName else blockedPkgs - app.packageName
+                                }
+                            }
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        AppIconView(packageName = app.packageName, size = 34.dp)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = app.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = borderCol)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp, bottom = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (activeSet.isNotEmpty() && !strictLocked) {
+                    TextButton(onClick = {
+                        if (allowlistMode) allowedPkgs = emptySet() else blockedPkgs = emptySet()
+                    }) {
+                        Text("Clear", color = CadenceColors.Coral)
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                Button(
+                    enabled = !strictLocked,
+                    onClick = { onSave(allowlistMode, blockedPkgs, allowedPkgs) },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    val countLabel = if (allowlistMode) "Save (${allowedPkgs.size} allowed)" else "Save"
+                    Text(countLabel, color = Color.White, modifier = Modifier.padding(horizontal = 6.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FocusModeTab(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent,
+        shadowElevation = 0.dp
+    ) {
+        Box(
+            modifier = Modifier.padding(vertical = 9.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) CadenceColors.indigoAccent() else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -499,6 +832,10 @@ private fun HomeAppRow(
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
+    val opensSuffix = if (row.opensToday > 0) {
+        " · ${row.opensToday} open${if (row.opensToday == 1) "" else "s"}"
+    } else ""
+
     val subtitle = when {
         status.isLocked && status.reason == LockReason.COOLDOWN -> {
             val rem = status.unlockAtEpochMs?.let { ((it - rowNowMs) / 1000L).toInt().coerceAtLeast(0) }
@@ -508,7 +845,7 @@ private fun HomeAppRow(
         status.isLocked && status.reason == LockReason.SCHEDULE -> status.detailLabel
         status.isLocked && status.reason == LockReason.LOCK_NOW -> {
             val rem = status.unlockAtEpochMs?.let { ((it - rowNowMs) / 1000L).toInt().coerceAtLeast(0) }
-            if (rem != null) "Locked · ${formatDurationShort(rem)} left" else "Locked"
+            if (rem != null) "Focus locked · ${formatDurationShort(rem)} left" else "Focus locked"
         }
         rule?.isEnabled == true -> buildString {
             append(formatDurationShort(row.usedTodaySec))
@@ -518,8 +855,9 @@ private fun HomeAppRow(
             if (rule.sessionBlockSec != null) {
                 append(" · ${formatDurationShort(rule.sessionBlockSec)} block")
             }
+            append(opensSuffix)
         }
-        else -> "${formatDurationShort(row.usedTodaySec)} today"
+        else -> "${formatDurationShort(row.usedTodaySec)}$opensSuffix"
     }
 
     Row(

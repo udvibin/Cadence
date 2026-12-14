@@ -7,7 +7,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -39,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,8 +51,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -70,18 +77,22 @@ import com.cadence.app.ui.theme.TabularNumStyle
 import kotlinx.coroutines.delay
 
 /**
- * Calm, minimal full-screen lock UI launched when a block ends,
- * cooldown is active, daily limit is reached, schedule is active, or Lock Now is on.
+ * Calm, minimal full-screen interstitial used for:
+ * 1. Enforcement locks (Focus, Schedule, Daily Limit, Cooldown)
+ * 2. Mindful Pause (4-second calm breathing check when an app is opened > 10 times today)
  */
 class BlockActivity : ComponentActivity() {
 
     private data class BlockPayload(
+        val isMindfulPause: Boolean,
         val targetPackage: String,
         val reason: LockReason,
         val detail: String,
         val unlockAtEpochMs: Long?,
         val canEmergency: Boolean,
-        val remainingPasses: Int
+        val remainingPasses: Int,
+        val openCountToday: Int,
+        val pauseDurationSec: Int
     )
 
     private val payloadState = mutableStateOf<BlockPayload?>(null)
@@ -116,26 +127,40 @@ class BlockActivity : ComponentActivity() {
                 AppThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
             CadenceTheme(darkTheme = darkTheme) {
-                BlockScreen(
-                    packageName = payload.targetPackage,
-                    appLabel = appLabel,
-                    reason = payload.reason,
-                    detail = payload.detail,
-                    unlockAtEpochMs = payload.unlockAtEpochMs,
-                    usedTodaySec = todayUsage.totalForegroundSec,
-                    blocksCompleted = todayUsage.blocksCompleted,
-                    canEmergencyUnlock = payload.canEmergency,
-                    remainingPasses = payload.remainingPasses,
-                    emergencyExtensionSec = emergencyExtSec,
-                    onGoHome = { goHomeAndFinish() },
-                    onEmergencyUnlockConfirmed = {
-                        if (container.sessionEngine.grantEmergencyUnlock(payload.targetPackage)) {
-                            container.reminderManager.vibrateLockConfirmation()
+                if (payload.isMindfulPause) {
+                    MindfulPauseScreen(
+                        packageName = payload.targetPackage,
+                        appLabel = appLabel,
+                        openCountToday = payload.openCountToday,
+                        pauseDurationSec = payload.pauseDurationSec,
+                        onGoHome = { goHomeAndFinish() },
+                        onContinueToApp = {
+                            container.sessionEngine.approveMindfulPause(payload.targetPackage)
                             finish()
                         }
-                    },
-                    onCountdownFinished = { finish() }
-                )
+                    )
+                } else {
+                    BlockScreen(
+                        packageName = payload.targetPackage,
+                        appLabel = appLabel,
+                        reason = payload.reason,
+                        detail = payload.detail,
+                        unlockAtEpochMs = payload.unlockAtEpochMs,
+                        usedTodaySec = todayUsage.totalForegroundSec,
+                        blocksCompleted = todayUsage.blocksCompleted,
+                        canEmergencyUnlock = payload.canEmergency,
+                        remainingPasses = payload.remainingPasses,
+                        emergencyExtensionSec = emergencyExtSec,
+                        onGoHome = { goHomeAndFinish() },
+                        onEmergencyUnlockConfirmed = {
+                            if (container.sessionEngine.grantEmergencyUnlock(payload.targetPackage)) {
+                                container.reminderManager.vibrateLockConfirmation()
+                                finish()
+                            }
+                        },
+                        onCountdownFinished = { finish() }
+                    )
+                }
             }
         }
     }
@@ -147,6 +172,7 @@ class BlockActivity : ComponentActivity() {
     }
 
     private fun parsePayload(intent: Intent?): BlockPayload {
+        val isPause = intent?.getBooleanExtra(EXTRA_IS_MINDFUL_PAUSE, false) ?: false
         val targetPackage = intent?.getStringExtra(EXTRA_PACKAGE).orEmpty()
         val reasonName = intent?.getStringExtra(EXTRA_REASON)
         val reason = LockReason.entries.firstOrNull { it.name == reasonName } ?: LockReason.COOLDOWN
@@ -154,13 +180,18 @@ class BlockActivity : ComponentActivity() {
         val unlockAtEpochMs = intent?.getLongExtra(EXTRA_UNLOCK_AT, 0L)?.takeIf { it > 0L }
         val canEmergency = intent?.getBooleanExtra(EXTRA_CAN_EMERGENCY, false) ?: false
         val remainingPasses = intent?.getIntExtra(EXTRA_PASSES, 0) ?: 0
+        val openCount = intent?.getIntExtra(EXTRA_OPEN_COUNT, 11) ?: 11
+        val pauseSec = intent?.getIntExtra(EXTRA_PAUSE_SEC, 4)?.coerceIn(3, 10) ?: 4
         return BlockPayload(
+            isMindfulPause = isPause,
             targetPackage = targetPackage,
             reason = reason,
             detail = detail,
             unlockAtEpochMs = unlockAtEpochMs,
             canEmergency = canEmergency,
-            remainingPasses = remainingPasses
+            remainingPasses = remainingPasses,
+            openCountToday = openCount,
+            pauseDurationSec = pauseSec
         )
     }
 
@@ -179,12 +210,15 @@ class BlockActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val EXTRA_IS_MINDFUL_PAUSE = "extra_is_mindful_pause"
         private const val EXTRA_PACKAGE = "extra_package"
         private const val EXTRA_REASON = "extra_reason"
         private const val EXTRA_DETAIL = "extra_detail"
         private const val EXTRA_UNLOCK_AT = "extra_unlock_at"
         private const val EXTRA_CAN_EMERGENCY = "extra_can_emergency"
         private const val EXTRA_PASSES = "extra_passes"
+        private const val EXTRA_OPEN_COUNT = "extra_open_count"
+        private const val EXTRA_PAUSE_SEC = "extra_pause_sec"
 
         fun createIntent(context: Context, packageName: String, status: AppLockStatus): Intent =
             Intent(context, BlockActivity::class.java).apply {
@@ -193,6 +227,7 @@ class BlockActivity : ComponentActivity() {
                         Intent.FLAG_ACTIVITY_CLEAR_TOP or
                         Intent.FLAG_ACTIVITY_NO_ANIMATION
                 )
+                putExtra(EXTRA_IS_MINDFUL_PAUSE, false)
                 putExtra(EXTRA_PACKAGE, packageName)
                 putExtra(EXTRA_REASON, status.reason?.name ?: LockReason.COOLDOWN.name)
                 putExtra(EXTRA_DETAIL, status.detailLabel)
@@ -200,6 +235,198 @@ class BlockActivity : ComponentActivity() {
                 putExtra(EXTRA_CAN_EMERGENCY, status.canEmergencyUnlock)
                 putExtra(EXTRA_PASSES, status.remainingEmergencyPasses)
             }
+
+        fun createMindfulPauseIntent(
+            context: Context,
+            packageName: String,
+            openCountToday: Int,
+            pauseDurationSec: Int
+        ): Intent = Intent(context, BlockActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+            )
+            putExtra(EXTRA_IS_MINDFUL_PAUSE, true)
+            putExtra(EXTRA_PACKAGE, packageName)
+            putExtra(EXTRA_OPEN_COUNT, openCountToday)
+            putExtra(EXTRA_PAUSE_SEC, pauseDurationSec)
+        }
+    }
+}
+
+@Composable
+private fun MindfulPauseScreen(
+    packageName: String,
+    appLabel: String,
+    openCountToday: Int,
+    pauseDurationSec: Int,
+    onGoHome: () -> Unit,
+    onContinueToApp: () -> Unit
+) {
+    val ringProgress = remember(packageName, openCountToday) { Animatable(0f) }
+    var remainingSec by remember(packageName, openCountToday) { mutableIntStateOf(pauseDurationSec) }
+
+    LaunchedEffect(packageName, openCountToday, pauseDurationSec) {
+        ringProgress.snapTo(0f)
+        ringProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = pauseDurationSec * 1000, easing = LinearEasing)
+        )
+    }
+
+    LaunchedEffect(packageName, openCountToday, pauseDurationSec) {
+        remainingSec = pauseDurationSec
+        while (remainingSec > 0) {
+            delay(1000L)
+            remainingSec = (remainingSec - 1).coerceAtLeast(0)
+        }
+    }
+
+    val accent = CadenceColors.indigoAccent()
+    val trackCol = MaterialTheme.colorScheme.surfaceContainerHigh
+    val canContinue = remainingSec == 0
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp, vertical = 48.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "MINDFUL PAUSE",
+                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.2.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier.size(136.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val stroke = 6.dp.toPx()
+                        val pad = stroke / 2f + 4.dp.toPx()
+                        val arcSize = Size(size.width - pad * 2, size.height - pad * 2)
+                        val tl = Offset(pad, pad)
+
+                        // Gentle expanding breath halo
+                        val haloRadius = (size.minDimension * 0.34f) + (size.minDimension * 0.14f * ringProgress.value)
+                        drawCircle(
+                            color = accent.copy(alpha = 0.08f * (1f - ringProgress.value * 0.35f)),
+                            radius = haloRadius,
+                            center = Offset(size.width / 2f, size.height / 2f)
+                        )
+                        drawArc(
+                            color = trackCol,
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = tl,
+                            size = arcSize,
+                            style = Stroke(width = stroke, cap = StrokeCap.Butt)
+                        )
+                        drawArc(
+                            color = accent,
+                            startAngle = -90f,
+                            sweepAngle = 360f * ringProgress.value,
+                            useCenter = false,
+                            topLeft = tl,
+                            size = arcSize,
+                            style = Stroke(width = stroke, cap = StrokeCap.Butt)
+                        )
+                    }
+                    AppIconView(packageName = packageName, size = 64.dp)
+                }
+
+                Text(
+                    text = appLabel,
+                    style = MaterialTheme.typography.headlineMedium,
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = "Opened $openCountToday times today",
+                    style = MaterialTheme.typography.titleSmall.merge(TabularNumStyle),
+                    fontWeight = FontWeight.SemiBold,
+                    color = CadenceColors.Amber
+                )
+
+                Text(
+                    text = "Take a breath. Still want to open?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable(onClick = onGoHome),
+                    shape = RoundedCornerShape(50),
+                    color = CadenceColors.Obsidian,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Home,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Never mind — Go Home",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White
+                        )
+                    }
+                }
+
+                val btnShape = RoundedCornerShape(50)
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(btnShape)
+                        .clickable(enabled = canContinue, onClick = onContinueToApp),
+                    shape = btnShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(
+                        1.dp,
+                        if (canContinue) accent else CadenceColors.cardBorder()
+                    )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (canContinue) "Open $appLabel" else "Wait ${remainingSec}s…",
+                            style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
+                            color = if (canContinue) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

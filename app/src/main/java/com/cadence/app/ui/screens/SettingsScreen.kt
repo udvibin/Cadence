@@ -74,7 +74,8 @@ private enum class DefaultPickerKind {
     BLOCK,
     GRACE,
     COOLDOWN,
-    PASSES
+    PASSES,
+    MINDFUL_THRESHOLD
 }
 
 private val SHORT_DAY_NAMES = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -260,7 +261,49 @@ fun SettingsScreen(
                         )
                         HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
 
-                        // Row 3: Weekly summary (tap row to customize day/time/preview, toggle switch inline)
+                        // Row 3: Mindful pause (>10 opens)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { activeDefaultPicker = DefaultPickerKind.MINDFUL_THRESHOLD }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Mindful pause",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = if (settings.mindfulPauseEnabled) {
+                                        "${settings.mindfulPauseDurationSec}s pause after ${settings.mindfulPauseThreshold} opens"
+                                    } else {
+                                        "Off"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (settings.mindfulPauseEnabled) {
+                                        CadenceColors.indigoAccent()
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Switch(
+                                checked = settings.mindfulPauseEnabled,
+                                onCheckedChange = { enabled ->
+                                    viewModel.setMindfulPause(
+                                        enabled = enabled,
+                                        threshold = settings.mindfulPauseThreshold,
+                                        durationSec = settings.mindfulPauseDurationSec
+                                    )
+                                }
+                            )
+                        }
+                        HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+
+                        // Row 4: Weekly summary (tap row to customize day/time/preview, toggle switch inline)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -649,6 +692,24 @@ fun SettingsScreen(
                         emergencyExtSec = settings.defaultEmergencyExtensionSec,
                         reminderMode = settings.defaultReminderMode,
                         reminderLeadsSec = settings.defaultReminderLeadTimesSec
+                    )
+                    activeDefaultPicker = null
+                }
+            )
+        }
+        DefaultPickerKind.MINDFUL_THRESHOLD -> {
+            HapticDurationPickerDialog(
+                title = "Pause after opens",
+                mode = HapticPickerMode.COUNT_ONLY,
+                initialValue = settings.mindfulPauseThreshold,
+                minValue = 1,
+                maxValue = 50,
+                onDismiss = { activeDefaultPicker = null },
+                onConfirm = { opens ->
+                    viewModel.setMindfulPause(
+                        enabled = true,
+                        threshold = opens,
+                        durationSec = settings.mindfulPauseDurationSec
                     )
                     activeDefaultPicker = null
                 }

@@ -103,6 +103,19 @@ class CadenceContainer(private val appContext: Context) {
                 bumpStateAndWidgets()
             }
 
+            override fun onTriggerMindfulPause(
+                packageName: String,
+                openCountToday: Int,
+                pauseDurationSec: Int
+            ) {
+                reminderManager.vibrateGentlePulse()
+                CadenceAccessibilityService.current()?.launchMindfulPauseScreen(
+                    targetPackage = packageName,
+                    openCountToday = openCountToday,
+                    pauseDurationSec = pauseDurationSec
+                )
+            }
+
             override fun onTriggerReminder(
                 packageName: String,
                 remainingSec: Int,
@@ -170,15 +183,23 @@ class CadenceContainer(private val appContext: Context) {
                 todayUsage = usage,
                 runtimeStates = runtime
             )
-            // Seed today's existing foreground usage from Android UsageStatsManager so daily caps
-            // match the exact usage shown on Home even when added mid-day.
+            // Populate launchable + safety-exempt packages for Allowlist Focus & Mindful Pause
+            runCatching {
+                val launchable = installedApps.getLaunchablePackageSet()
+                sessionEngine.updateDevicePackages(
+                    launchable = launchable,
+                    safetyExempt = buildSafetyExemptPackages()
+                )
+            }
+            // Seed today's existing foreground usage + open counts from Android UsageStatsManager
             runCatching {
                 val sysToday = screenTime.getTodaySummary(
                     dailyResetMinute = settings.dailyResetMinute,
                     excludedPackages = settings.excludedScreenTimePackages
                 )
                 sessionEngine.seedDailyUsageFromSystem(
-                    sysToday.appStats.associate { it.packageName to it.totalForegroundSec }
+                    statsByPkg = sysToday.appStats.associate { it.packageName to it.totalForegroundSec },
+                    opensByPkg = sysToday.appStats.associate { it.packageName to it.launchCount }
                 )
             }
             hydratedDeferred.complete(Unit)
@@ -244,8 +265,39 @@ class CadenceContainer(private val appContext: Context) {
         }
     }
 
+    private fun buildSafetyExemptPackages(): Set<String> {
+        val set = HashSet<String>(16)
+        set.add(appContext.packageName)
+        installedApps.getDefaultLauncherPackage()?.let { set.add(it) }
+        // Never lock or mindful-pause essential OS/calling/safety apps
+        set.addAll(
+            listOf(
+                "com.android.settings",
+                "com.android.dialer",
+                "com.google.android.dialer",
+                "com.samsung.android.dialer",
+                "com.android.phone",
+                "com.android.server.telecom",
+                "com.samsung.android.incallui",
+                "com.android.emergency",
+                "com.android.contacts",
+                "com.google.android.contacts",
+                "com.samsung.android.app.contacts",
+                "com.android.deskclock",
+                "com.google.android.deskclock",
+                "com.sec.android.app.clockpackage",
+                "com.android.camera",
+                "com.android.camera2",
+                "com.google.android.GoogleCamera",
+                "com.sec.android.app.camera"
+            )
+        )
+        return set
+    }
+
     suspend fun hasLockNowTargets(): Boolean {
         val current = settingsStore.getCurrent()
+        if (current.lockNowAllowlistMode) return true
         if (current.lockNowCustomPackages.isNotEmpty()) return true
         if (database.appRuleDao().getAll().any { it.isEnabled }) return true
         return database.lockProfileDao().getAllWithDetails().any { it.profile.isEnabled && it.apps.isNotEmpty() }
@@ -261,13 +313,33 @@ class CadenceContainer(private val appContext: Context) {
         }
     }
 
-    suspend fun toggleLockNow(durationMinutes: Int? = null): Boolean {
+    suspend fun extendLockNow(extraMinutes: Int, syncWidgets: Boolean = false): Boolean {
+        awaitInitialHydration()
+        val current = settingsStore.getCurrent()
+        if (!current.lockNowActive) return false
+        val baseMs = maxOf(current.lockNowUntilEpochMs ?: System.currentTimeMillis(), System.currentTimeMillis())
+        val nextUntil = baseMs + extraMinutes.coerceAtLeast(1) * 60_000L
+        settingsStore.setLockNow(active = true, untilEpochMs = nextUntil)
+        alarmScheduler.scheduleLockNowExpiry(nextUntil)
+        currentSettingsSnapshot = current.copy(lockNowActive = true, lockNowUntilEpochMs = nextUntil)
+        sessionEngine.updateSettings(currentSettingsSnapshot)
+        if (syncWidgets) {
+            _engineRevision.value = _engineRevision.value + 1L
+            WidgetUpdater.updateAll(appContext)
+            LockNowTileService.requestListeningUpdate(appContext)
+        } else {
+            bumpStateAndWidgets()
+        }
+        return true
+    }
+
+    suspend fun toggleLockNow(durationMinutes: Int? = null, syncWidgets: Boolean = false): Boolean {
         awaitInitialHydration()
         val current = settingsStore.getCurrent()
         val isCurrentlyActive = current.lockNowActive &&
             (current.lockNowUntilEpochMs == null || current.lockNowUntilEpochMs > System.currentTimeMillis())
 
-        // Respect Strict Mode if trying to turn OFF an active timed Lock Now early
+        // Respect Strict Mode if trying to turn OFF an active timed Focus early
         if (isCurrentlyActive && durationMinutes == null && current.strictModeEnabled && current.lockNowUntilEpochMs != null) {
             return false
         }
@@ -286,7 +358,7 @@ class CadenceContainer(private val appContext: Context) {
             nextUntil = null
         }
 
-        // Never turn Lock Now ON when there are zero target apps to lock
+        // Never turn Focus ON when there are zero target apps to lock
         if (nextActive && !hasLockNowTargets()) {
             return false
         }
@@ -298,7 +370,13 @@ class CadenceContainer(private val appContext: Context) {
         if (nextActive) {
             sessionEngine.reevaluateCurrentForeground()
         }
-        bumpStateAndWidgets()
+        if (syncWidgets) {
+            _engineRevision.value = _engineRevision.value + 1L
+            WidgetUpdater.updateAll(appContext)
+            LockNowTileService.requestListeningUpdate(appContext)
+        } else {
+            bumpStateAndWidgets()
+        }
         return true
     }
 

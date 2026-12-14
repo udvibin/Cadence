@@ -156,12 +156,21 @@ fun MetricsScreen(
                         text = formatDurationShort(displayedTotalSec),
                         style = MaterialTheme.typography.displaySmall.merge(TabularNumStyle)
                     )
+                    val displayedOpens = remember(displayedApps) { displayedApps.sumOf { it.launchCount } }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
                             text = "Daily avg ${formatDurationShort(weeklyReport?.dailyAverageSec ?: 0)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (displayedOpens > 0) {
+                            Text(
+                                text = "$displayedOpens open${if (displayedOpens == 1) "" else "s"}",
+                                style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         weeklyReport?.percentDeltaVsLastWeek?.let { delta ->
                             val down = delta <= 0
                             Text(
@@ -254,8 +263,11 @@ fun MetricsScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
+                                    val openMeta = if (stat.launchCount > 0) {
+                                        " · ${stat.launchCount} open${if (stat.launchCount == 1) "" else "s"}"
+                                    } else ""
                                     Text(
-                                        text = formatDurationShort(stat.totalForegroundSec),
+                                        text = "${formatDurationShort(stat.totalForegroundSec)}$openMeta",
                                         style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )

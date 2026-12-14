@@ -110,12 +110,32 @@ class CadenceAccessibilityService : AccessibilityService() {
             packageName = targetPackage,
             status = status
         )
+        launchOverlayActivity(intent, BLOCK_PI_REQ_CODE)
+    }
+
+    fun launchMindfulPauseScreen(
+        targetPackage: String,
+        openCountToday: Int,
+        pauseDurationSec: Int
+    ) {
+        // Keep lastHandledPackage = targetPackage until BlockActivity (com.cadence.app) draws,
+        // preventing splash->main duplicate window events from re-triggering Mindful Pause.
+        val intent = BlockActivity.createMindfulPauseIntent(
+            context = this,
+            packageName = targetPackage,
+            openCountToday = openCountToday,
+            pauseDurationSec = pauseDurationSec
+        )
+        launchOverlayActivity(intent, PAUSE_PI_REQ_CODE)
+    }
+
+    private fun launchOverlayActivity(intent: Intent, reqCode: Int) {
         // Android 14+ BAL-compliant background activity launch using AccessibilityService privilege
         // without requiring the SYSTEM_ALERT_WINDOW overlay permission.
         val launched = runCatching {
             val pi = PendingIntent.getActivity(
                 this,
-                BLOCK_PI_REQ_CODE,
+                reqCode,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -176,6 +196,7 @@ class CadenceAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val BLOCK_PI_REQ_CODE = 7101
+        private const val PAUSE_PI_REQ_CODE = 7102
 
         @Volatile
         private var instanceRef: WeakReference<CadenceAccessibilityService>? = null

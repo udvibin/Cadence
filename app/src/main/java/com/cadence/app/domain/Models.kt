@@ -26,7 +26,7 @@ enum class ReminderMode(val label: String) {
 }
 
 enum class LockReason(val title: String) {
-    LOCK_NOW("Lock Now active"),
+    LOCK_NOW("Focus active"),
     SCHEDULE("Scheduled lock"),
     DAILY_LIMIT("Daily limit reached"),
     COOLDOWN("Cooldown active")
@@ -96,7 +96,12 @@ data class WeeklyScreenTimeReport(
 data class GlobalSettings(
     val lockNowActive: Boolean = false,
     val lockNowUntilEpochMs: Long? = null,
-    val lockNowCustomPackages: Set<String> = emptySet(), // empty => all apps with enabled rules
+    val lockNowAllowlistMode: Boolean = false, // false = block selected/paced, true = block ALL except selected essentials
+    val lockNowCustomPackages: Set<String> = emptySet(), // blocklist targets (or allowlist essentials when allowlistMode = true)
+    val lockNowAllowedPackages: Set<String> = emptySet(), // dedicated allowlist essentials so switching modes remembers both lists
+    val mindfulPauseEnabled: Boolean = true,
+    val mindfulPauseThreshold: Int = 10, // trigger calm pause when opened > 10 times today
+    val mindfulPauseDurationSec: Int = 4, // 4-second breathing pause
     val strictModeEnabled: Boolean = false,
     val defaultBlockSec: Int = 5 * 60,
     val defaultGraceSec: Int = 15,

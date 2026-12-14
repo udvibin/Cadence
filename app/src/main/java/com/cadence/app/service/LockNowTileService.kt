@@ -43,9 +43,9 @@ class LockNowTileService : TileService() {
     private fun applyTileState(active: Boolean) {
         val tile = qsTile ?: return
         tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.label = "Cadence Lock"
+        tile.label = "Cadence Focus"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = if (active) "Apps locked" else "Off"
+            tile.subtitle = if (active) "Focus active" else "Off"
         }
         tile.updateTile()
     }

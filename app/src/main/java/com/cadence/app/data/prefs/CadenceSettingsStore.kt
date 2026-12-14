@@ -26,7 +26,12 @@ class CadenceSettingsStore(private val context: Context) {
     private object Keys {
         val LOCK_NOW_ACTIVE = booleanPreferencesKey("lock_now_active")
         val LOCK_NOW_UNTIL_MS = longPreferencesKey("lock_now_until_ms")
+        val LOCK_NOW_ALLOWLIST_MODE = booleanPreferencesKey("lock_now_allowlist_mode")
         val LOCK_NOW_CUSTOM_PKGS = stringSetPreferencesKey("lock_now_custom_pkgs")
+        val LOCK_NOW_ALLOWED_PKGS = stringSetPreferencesKey("lock_now_allowed_pkgs")
+        val MINDFUL_PAUSE_ENABLED = booleanPreferencesKey("mindful_pause_enabled")
+        val MINDFUL_PAUSE_THRESHOLD = intPreferencesKey("mindful_pause_threshold")
+        val MINDFUL_PAUSE_DURATION_SEC = intPreferencesKey("mindful_pause_duration_sec")
         val STRICT_MODE = booleanPreferencesKey("strict_mode")
         val DEFAULT_BLOCK_SEC = intPreferencesKey("default_block_sec")
         val DEFAULT_GRACE_SEC = intPreferencesKey("default_grace_sec")
@@ -51,7 +56,12 @@ class CadenceSettingsStore(private val context: Context) {
         GlobalSettings(
             lockNowActive = prefs[Keys.LOCK_NOW_ACTIVE] ?: false,
             lockNowUntilEpochMs = lockUntilRaw.takeIf { it > 0L },
+            lockNowAllowlistMode = prefs[Keys.LOCK_NOW_ALLOWLIST_MODE] ?: false,
             lockNowCustomPackages = prefs[Keys.LOCK_NOW_CUSTOM_PKGS] ?: emptySet(),
+            lockNowAllowedPackages = prefs[Keys.LOCK_NOW_ALLOWED_PKGS] ?: emptySet(),
+            mindfulPauseEnabled = prefs[Keys.MINDFUL_PAUSE_ENABLED] ?: true,
+            mindfulPauseThreshold = prefs[Keys.MINDFUL_PAUSE_THRESHOLD] ?: 10,
+            mindfulPauseDurationSec = prefs[Keys.MINDFUL_PAUSE_DURATION_SEC] ?: 4,
             strictModeEnabled = prefs[Keys.STRICT_MODE] ?: false,
             defaultBlockSec = prefs[Keys.DEFAULT_BLOCK_SEC] ?: (5 * 60),
             defaultGraceSec = prefs[Keys.DEFAULT_GRACE_SEC] ?: 15,
@@ -88,6 +98,26 @@ class CadenceSettingsStore(private val context: Context) {
 
     suspend fun setLockNowCustomPackages(packages: Set<String>) {
         context.cadenceDataStore.edit { it[Keys.LOCK_NOW_CUSTOM_PKGS] = packages }
+    }
+
+    suspend fun setFocusConfig(
+        allowlistMode: Boolean,
+        blockedPackages: Set<String>,
+        allowedPackages: Set<String>
+    ) {
+        context.cadenceDataStore.edit { prefs ->
+            prefs[Keys.LOCK_NOW_ALLOWLIST_MODE] = allowlistMode
+            prefs[Keys.LOCK_NOW_CUSTOM_PKGS] = blockedPackages
+            prefs[Keys.LOCK_NOW_ALLOWED_PKGS] = allowedPackages
+        }
+    }
+
+    suspend fun setMindfulPause(enabled: Boolean, threshold: Int = 10, durationSec: Int = 4) {
+        context.cadenceDataStore.edit { prefs ->
+            prefs[Keys.MINDFUL_PAUSE_ENABLED] = enabled
+            prefs[Keys.MINDFUL_PAUSE_THRESHOLD] = threshold.coerceIn(1, 100)
+            prefs[Keys.MINDFUL_PAUSE_DURATION_SEC] = durationSec.coerceIn(3, 10)
+        }
     }
 
     suspend fun setStrictMode(enabled: Boolean) {
@@ -147,7 +177,12 @@ class CadenceSettingsStore(private val context: Context) {
 
     suspend fun applyImportedSettings(settings: GlobalSettings) {
         context.cadenceDataStore.edit { prefs ->
+            prefs[Keys.LOCK_NOW_ALLOWLIST_MODE] = settings.lockNowAllowlistMode
             prefs[Keys.LOCK_NOW_CUSTOM_PKGS] = settings.lockNowCustomPackages
+            prefs[Keys.LOCK_NOW_ALLOWED_PKGS] = settings.lockNowAllowedPackages
+            prefs[Keys.MINDFUL_PAUSE_ENABLED] = settings.mindfulPauseEnabled
+            prefs[Keys.MINDFUL_PAUSE_THRESHOLD] = settings.mindfulPauseThreshold
+            prefs[Keys.MINDFUL_PAUSE_DURATION_SEC] = settings.mindfulPauseDurationSec
             prefs[Keys.STRICT_MODE] = settings.strictModeEnabled
             prefs[Keys.DEFAULT_BLOCK_SEC] = settings.defaultBlockSec
             prefs[Keys.DEFAULT_GRACE_SEC] = settings.defaultGraceSec

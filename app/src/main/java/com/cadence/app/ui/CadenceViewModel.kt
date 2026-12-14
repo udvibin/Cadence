@@ -105,7 +105,8 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
             )
             _todaySummary.value = summary
             container.sessionEngine.seedDailyUsageFromSystem(
-                summary.appStats.associate { it.packageName to it.totalForegroundSec }
+                statsByPkg = summary.appStats.associate { it.packageName to it.totalForegroundSec },
+                opensByPkg = summary.appStats.associate { it.packageName to it.launchCount }
             )
 
             val prefetchPkgs = LinkedHashSet<String>(16)
@@ -156,6 +157,14 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
         return maxOf(engineSec, usageStatsSec)
     }
 
+    fun getTrackedOpensToday(packageName: String): Int {
+        val engineOpens = container.sessionEngine.getDailyUsage(packageName).openCount
+        val usageStatsOpens = _todaySummary.value?.appStats
+            ?.firstOrNull { it.packageName == packageName }
+            ?.launchCount ?: 0
+        return maxOf(engineOpens, usageStatsOpens)
+    }
+
     fun isStrictLockedForEditing(packageName: String? = null): Boolean =
         container.sessionEngine.isStrictLockedForEditing(packageName)
 
@@ -199,11 +208,42 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
             if (!ok) {
                 val hasTargets = container.hasLockNowTargets()
                 _statusMessage.value = if (!hasTargets) {
-                    "Add a timer to at least one app first."
+                    "Pick apps for Focus (or switch to Allow-only mode) first."
                 } else {
-                    "Strict Mode prevents turning off a timed Lock Now early."
+                    "Strict Mode prevents ending a timed Focus session early."
                 }
             }
+        }
+    }
+
+    fun extendLockNow(extraMinutes: Int) {
+        viewModelScope.launch {
+            if (container.extendLockNow(extraMinutes)) {
+                _statusMessage.value = "Extended Focus by +${extraMinutes}m"
+            }
+        }
+    }
+
+    fun setFocusConfig(
+        allowlistMode: Boolean,
+        blockedPackages: Set<String>,
+        allowedPackages: Set<String>
+    ) {
+        viewModelScope.launch {
+            container.settingsStore.setFocusConfig(allowlistMode, blockedPackages, allowedPackages)
+            container.disableLockNowIfNoTargets()
+            container.bumpStateAndWidgets()
+            _statusMessage.value = if (allowlistMode) {
+                "Focus set to Allow-only (${allowedPackages.size} app${if (allowedPackages.size == 1) "" else "s"} allowed)"
+            } else {
+                "Updated Focus apps"
+            }
+        }
+    }
+
+    fun setMindfulPause(enabled: Boolean, threshold: Int = 10, durationSec: Int = 4) {
+        viewModelScope.launch {
+            container.settingsStore.setMindfulPause(enabled, threshold, durationSec)
         }
     }
 

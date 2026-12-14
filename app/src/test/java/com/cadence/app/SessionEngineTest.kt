@@ -65,6 +65,7 @@ class SessionEngineTest {
 
     private class RecordingCallback : EngineCallback {
         val locks = mutableListOf<Pair<String, AppLockStatus>>()
+        val mindfulPauses = mutableListOf<Triple<String, Int, Int>>()
         val reminders = mutableListOf<Triple<String, Int, Boolean>>()
         val clearedReminders = mutableListOf<String>()
         val persistedUsage = mutableListOf<DailyUsageEntity>()
@@ -72,6 +73,10 @@ class SessionEngineTest {
 
         override fun onEnforceLock(packageName: String, status: AppLockStatus) {
             locks.add(packageName to status)
+        }
+
+        override fun onTriggerMindfulPause(packageName: String, openCountToday: Int, pauseDurationSec: Int) {
+            mindfulPauses.add(Triple(packageName, openCountToday, pauseDurationSec))
         }
 
         override fun onTriggerReminder(
@@ -426,5 +431,164 @@ class SessionEngineTest {
         scheduler.fire(clock)
         assertEquals(1, cb.locks.size)
         assertEquals(LockReason.DAILY_LIMIT, cb.locks[0].second.reason)
+    }
+
+    @Test
+    fun allowlistFocusBlocksEverythingExceptAllowedAndSafetyExemptApps() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        val spotify = "com.spotify.music"
+        val dialer = "com.samsung.android.dialer"
+        val settingsApp = "com.android.settings"
+
+        engine.updateDevicePackages(
+            launchable = setOf(ig, spotify, dialer, settingsApp),
+            safetyExempt = setOf(dialer, settingsApp, "com.cadence.app")
+        )
+        engine.hydrate(
+            settings = GlobalSettings(
+                lockNowActive = true,
+                lockNowAllowlistMode = true,
+                lockNowAllowedPackages = setOf(spotify)
+            ),
+            rules = emptyList(),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(),
+            runtimeStates = emptyList()
+        )
+
+        // Instagram is NOT in allowlist -> LOCKED
+        assertTrue(engine.evaluateLockStatus(ig).isLocked)
+        assertEquals(LockReason.LOCK_NOW, engine.evaluateLockStatus(ig).reason)
+
+        // Spotify IS in allowlist -> ALLOWED
+        assertFalse(engine.evaluateLockStatus(spotify).isLocked)
+
+        // Phone dialer & Settings are safety-exempt -> ALWAYS ALLOWED
+        assertFalse(engine.evaluateLockStatus(dialer).isLocked)
+        assertFalse(engine.evaluateLockStatus(settingsApp).isLocked)
+    }
+
+    @Test
+    fun mindfulPauseTriggersAfterTenOpensAndApprovesWithoutLooping() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        val launcher = "com.sec.android.app.launcher"
+        engine.updateDevicePackages(
+            launchable = setOf(ig),
+            safetyExempt = setOf(launcher, "com.cadence.app")
+        )
+        engine.hydrate(
+            settings = GlobalSettings(
+                mindfulPauseEnabled = true,
+                mindfulPauseThreshold = 10,
+                mindfulPauseDurationSec = 4
+            ),
+            rules = emptyList(),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(),
+            runtimeStates = emptyList()
+        )
+        // Already opened 10 times today (from system UsageStats) -> 10th open did NOT trigger pause
+        engine.seedDailyUsageFromSystem(statsByPkg = mapOf(ig to 600), opensByPkg = mapOf(ig to 10))
+
+        // 11th open -> MUST trigger 4s Mindful Pause!
+        engine.onForegroundAppChanged(ig)
+        assertEquals(1, cb.mindfulPauses.size)
+        assertEquals(Triple(ig, 11, 4), cb.mindfulPauses[0])
+
+        // User completes the 4s breathing pause and taps "Open Instagram" -> returns to IG cleanly without looping!
+        engine.onForegroundAppChanged("com.cadence.app") // BlockActivity opened
+        engine.approveMindfulPause(ig)
+        clock.advanceSec(4)
+        engine.onForegroundAppChanged(ig)
+        assertEquals(1, cb.mindfulPauses.size) // Did NOT re-trigger!
+        assertEquals(11, engine.getDailyUsage(ig).openCount) // Did NOT double-count!
+
+        // User leaves IG for > 3s, then opens it a 12th time -> triggers Mindful Pause again!
+        engine.onForegroundAppChanged(launcher)
+        clock.advanceSec(10)
+        engine.onForegroundAppChanged(ig)
+        assertEquals(2, cb.mindfulPauses.size)
+        assertEquals(Triple(ig, 12, 4), cb.mindfulPauses[1])
+    }
+
+    @Test
+    fun duplicateSamePackageEventsDoNotDoubleCountOpensOrRetriggerMindfulPause() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val chrome = "com.android.chrome"
+        val ig = "com.instagram.android"
+        engine.updateDevicePackages(
+            launchable = setOf(chrome, ig),
+            safetyExempt = setOf("com.cadence.app")
+        )
+        engine.hydrate(
+            settings = GlobalSettings(mindfulPauseEnabled = true, mindfulPauseThreshold = 10),
+            rules = emptyList(),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(),
+            runtimeStates = emptyList()
+        )
+
+        // Unmanaged app firing multiple internal activity window events stays at 1 open
+        engine.onForegroundAppChanged(ig)
+        engine.onForegroundAppChanged(ig)
+        engine.onForegroundAppChanged(ig)
+        assertEquals(1, engine.getDailyUsage(ig).openCount)
+
+        // App over threshold firing splash + main activity before BlockActivity renders: +1 open & 1 pause only
+        engine.seedDailyUsageFromSystem(statsByPkg = mapOf(chrome to 600), opensByPkg = mapOf(chrome to 14))
+        engine.onForegroundAppChanged(chrome)
+        engine.onForegroundAppChanged(chrome)
+        assertEquals(15, engine.getDailyUsage(chrome).openCount)
+        assertEquals(1, cb.mindfulPauses.size)
+        assertEquals(Triple(chrome, 15, 4), cb.mindfulPauses[0])
+    }
+
+    @Test
+    fun turningOnAllowlistFocusLocksCurrentlyOpenUnmanagedAppImmediately() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        engine.updateDevicePackages(
+            launchable = setOf(ig),
+            safetyExempt = setOf("com.cadence.app")
+        )
+        engine.hydrate(
+            settings = GlobalSettings(lockNowActive = false, lockNowAllowlistMode = true),
+            rules = emptyList(),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(),
+            runtimeStates = emptyList()
+        )
+
+        // User is browsing unmanaged Instagram
+        engine.onForegroundAppChanged(ig)
+        assertTrue(cb.locks.isEmpty())
+
+        // User turns on Allowlist Focus via Quick Settings tile -> must lock IG immediately!
+        engine.updateSettings(GlobalSettings(lockNowActive = true, lockNowAllowlistMode = true))
+        assertEquals(1, cb.locks.size)
+        assertEquals(ig, cb.locks[0].first)
+        assertEquals(LockReason.LOCK_NOW, cb.locks[0].second.reason)
     }
 }
