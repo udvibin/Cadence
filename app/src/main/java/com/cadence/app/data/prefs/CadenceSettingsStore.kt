@@ -26,6 +26,8 @@ class CadenceSettingsStore(private val context: Context) {
     private object Keys {
         val LOCK_NOW_ACTIVE = booleanPreferencesKey("lock_now_active")
         val LOCK_NOW_UNTIL_MS = longPreferencesKey("lock_now_until_ms")
+        val LOCK_NOW_STARTED_MS = longPreferencesKey("lock_now_started_ms")
+        val FOCUS_DEFAULT_DURATION_MIN = intPreferencesKey("focus_default_duration_min")
         val LOCK_NOW_ALLOWLIST_MODE = booleanPreferencesKey("lock_now_allowlist_mode")
         val LOCK_NOW_CUSTOM_PKGS = stringSetPreferencesKey("lock_now_custom_pkgs")
         val LOCK_NOW_ALLOWED_PKGS = stringSetPreferencesKey("lock_now_allowed_pkgs")
@@ -53,9 +55,12 @@ class CadenceSettingsStore(private val context: Context) {
 
     val settingsFlow: Flow<GlobalSettings> = context.cadenceDataStore.data.map { prefs ->
         val lockUntilRaw = prefs[Keys.LOCK_NOW_UNTIL_MS] ?: 0L
+        val lockStartedRaw = prefs[Keys.LOCK_NOW_STARTED_MS] ?: 0L
         GlobalSettings(
             lockNowActive = prefs[Keys.LOCK_NOW_ACTIVE] ?: false,
             lockNowUntilEpochMs = lockUntilRaw.takeIf { it > 0L },
+            lockNowStartedAtEpochMs = lockStartedRaw.takeIf { it > 0L },
+            focusDefaultDurationMin = prefs[Keys.FOCUS_DEFAULT_DURATION_MIN] ?: 25,
             lockNowAllowlistMode = prefs[Keys.LOCK_NOW_ALLOWLIST_MODE] ?: false,
             lockNowCustomPackages = prefs[Keys.LOCK_NOW_CUSTOM_PKGS] ?: emptySet(),
             lockNowAllowedPackages = prefs[Keys.LOCK_NOW_ALLOWED_PKGS] ?: emptySet(),
@@ -89,10 +94,15 @@ class CadenceSettingsStore(private val context: Context) {
 
     suspend fun getCurrent(): GlobalSettings = settingsFlow.first()
 
-    suspend fun setLockNow(active: Boolean, untilEpochMs: Long? = null) {
+    suspend fun setLockNow(
+        active: Boolean,
+        untilEpochMs: Long? = null,
+        startedAtEpochMs: Long? = null
+    ) {
         context.cadenceDataStore.edit { prefs ->
             prefs[Keys.LOCK_NOW_ACTIVE] = active
             prefs[Keys.LOCK_NOW_UNTIL_MS] = if (active) (untilEpochMs ?: 0L) else 0L
+            prefs[Keys.LOCK_NOW_STARTED_MS] = if (active) (startedAtEpochMs ?: System.currentTimeMillis()) else 0L
         }
     }
 
@@ -103,12 +113,14 @@ class CadenceSettingsStore(private val context: Context) {
     suspend fun setFocusConfig(
         allowlistMode: Boolean,
         blockedPackages: Set<String>,
-        allowedPackages: Set<String>
+        allowedPackages: Set<String>,
+        defaultDurationMin: Int
     ) {
         context.cadenceDataStore.edit { prefs ->
             prefs[Keys.LOCK_NOW_ALLOWLIST_MODE] = allowlistMode
             prefs[Keys.LOCK_NOW_CUSTOM_PKGS] = blockedPackages
             prefs[Keys.LOCK_NOW_ALLOWED_PKGS] = allowedPackages
+            prefs[Keys.FOCUS_DEFAULT_DURATION_MIN] = defaultDurationMin.coerceIn(0, 8 * 60)
         }
     }
 
@@ -180,6 +192,7 @@ class CadenceSettingsStore(private val context: Context) {
             prefs[Keys.LOCK_NOW_ALLOWLIST_MODE] = settings.lockNowAllowlistMode
             prefs[Keys.LOCK_NOW_CUSTOM_PKGS] = settings.lockNowCustomPackages
             prefs[Keys.LOCK_NOW_ALLOWED_PKGS] = settings.lockNowAllowedPackages
+            prefs[Keys.FOCUS_DEFAULT_DURATION_MIN] = settings.focusDefaultDurationMin
             prefs[Keys.MINDFUL_PAUSE_ENABLED] = settings.mindfulPauseEnabled
             prefs[Keys.MINDFUL_PAUSE_THRESHOLD] = settings.mindfulPauseThreshold
             prefs[Keys.MINDFUL_PAUSE_DURATION_SEC] = settings.mindfulPauseDurationSec

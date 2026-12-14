@@ -16,6 +16,9 @@ import com.cadence.app.domain.WeeklyScreenTimeReport
 import com.cadence.app.domain.formatDurationShort
 import com.cadence.app.ui.MainActivity
 import com.cadence.app.util.PermissionChecker
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Collections
 
 class ReminderManager(private val context: Context) {
@@ -43,8 +46,20 @@ class ReminderManager(private val context: Context) {
             description = "Weekly digest of your total screen time and top apps."
         }
 
+        val focusChannel = NotificationChannel(
+            CHANNEL_FOCUS_SESSION,
+            "Focus Mode Timer",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Persistent live countdown shown while Focus mode is active."
+            enableVibration(false)
+            setSound(null, null)
+            setShowBadge(false)
+        }
+
         notificationManager.createNotificationChannel(reminderChannel)
         notificationManager.createNotificationChannel(weeklyChannel)
+        notificationManager.createNotificationChannel(focusChannel)
     }
 
     fun triggerPreExpiryReminder(
@@ -100,6 +115,74 @@ class ReminderManager(private val context: Context) {
         val notifId = reminderNotifId(packageName)
         activeReminderIds.remove(notifId)
         notificationManager.cancel(notifId)
+    }
+
+    fun showFocusSessionNotification(
+        untilEpochMs: Long?,
+        startedAtEpochMs: Long,
+        scopeSummary: String,
+        canStopEarly: Boolean
+    ) {
+        if (!PermissionChecker.hasNotificationPermission(context)) return
+        ensureChannels()
+
+        val nowMs = System.currentTimeMillis()
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPi = PendingIntent.getActivity(
+            context,
+            FOCUS_SESSION_NOTIF_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_FOCUS_SESSION)
+            .setSmallIcon(R.drawable.ic_cadence_lock)
+            .setContentTitle("Focus active")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setColor(0xFF3B38C9.toInt())
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setShowWhen(true)
+            .setUsesChronometer(true)
+            .setContentIntent(openPi)
+
+        if (untilEpochMs != null && untilEpochMs > nowMs) {
+            val endClock = Instant.ofEpochMilli(untilEpochMs)
+                .atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("h:mm a"))
+            builder
+                .setWhen(untilEpochMs)
+                .setChronometerCountDown(true)
+                .setTimeoutAfter((untilEpochMs - nowMs).coerceAtLeast(1_000L))
+                .setContentText("$scopeSummary · Ends $endClock")
+        } else {
+            builder
+                .setWhen(startedAtEpochMs)
+                .setChronometerCountDown(false)
+                .setContentText("$scopeSummary · Until turned off")
+        }
+
+        if (canStopEarly) {
+            val stopIntent = Intent(context, CadenceAlarmReceiver::class.java)
+                .setAction(AlarmScheduler.ACTION_STOP_FOCUS)
+            val stopPi = PendingIntent.getBroadcast(
+                context,
+                FOCUS_SESSION_NOTIF_ID + 1,
+                stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "End Focus", stopPi)
+        }
+
+        notificationManager.notify(FOCUS_SESSION_NOTIF_ID, builder.build())
+    }
+
+    fun cancelFocusSessionNotification() {
+        notificationManager.cancel(FOCUS_SESSION_NOTIF_ID)
     }
 
     fun clearAllReminders() {
@@ -206,7 +289,9 @@ class ReminderManager(private val context: Context) {
     companion object {
         const val CHANNEL_REMINDERS = "cadence_reminders"
         const val CHANNEL_WEEKLY_SUMMARY = "cadence_weekly_summary"
+        const val CHANNEL_FOCUS_SESSION = "cadence_focus_session"
         private const val REMINDER_BASE_ID = 2000
+        private const val FOCUS_SESSION_NOTIF_ID = 8901
         private const val WEEKLY_SUMMARY_NOTIF_ID = 9001
     }
 }

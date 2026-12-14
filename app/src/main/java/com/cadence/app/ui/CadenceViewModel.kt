@@ -216,27 +216,33 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun extendLockNow(extraMinutes: Int) {
-        viewModelScope.launch {
-            if (container.extendLockNow(extraMinutes)) {
-                _statusMessage.value = "Extended Focus by +${extraMinutes}m"
-            }
-        }
-    }
-
     fun setFocusConfig(
         allowlistMode: Boolean,
         blockedPackages: Set<String>,
-        allowedPackages: Set<String>
+        allowedPackages: Set<String>,
+        defaultDurationMin: Int
     ) {
         viewModelScope.launch {
-            container.settingsStore.setFocusConfig(allowlistMode, blockedPackages, allowedPackages)
-            container.disableLockNowIfNoTargets()
-            container.bumpStateAndWidgets()
-            _statusMessage.value = if (allowlistMode) {
-                "Focus set to Allow-only (${allowedPackages.size} app${if (allowedPackages.size == 1) "" else "s"} allowed)"
+            val prev = container.settingsStore.getCurrent()
+            container.settingsStore.setFocusConfig(
+                allowlistMode = allowlistMode,
+                blockedPackages = blockedPackages,
+                allowedPackages = allowedPackages,
+                defaultDurationMin = defaultDurationMin
+            )
+            // If Focus is currently active and user changed the duration (and not Strict Mode), apply it cleanly
+            if (prev.lockNowActive && prev.focusDefaultDurationMin != defaultDurationMin && !prev.strictModeEnabled) {
+                container.toggleLockNow(durationMinutes = defaultDurationMin)
             } else {
-                "Updated Focus apps"
+                container.disableLockNowIfNoTargets()
+                container.syncFocusNotification(container.settingsStore.getCurrent())
+                container.bumpStateAndWidgets()
+            }
+            val durLabel = if (defaultDurationMin > 0) "${defaultDurationMin}m" else "Until off"
+            _statusMessage.value = if (allowlistMode) {
+                "Focus saved · $durLabel · Allow ${allowedPackages.size} app${if (allowedPackages.size == 1) "" else "s"}"
+            } else {
+                "Focus saved · $durLabel"
             }
         }
     }

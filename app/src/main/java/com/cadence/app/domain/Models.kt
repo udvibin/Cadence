@@ -96,8 +96,10 @@ data class WeeklyScreenTimeReport(
 data class GlobalSettings(
     val lockNowActive: Boolean = false,
     val lockNowUntilEpochMs: Long? = null,
+    val lockNowStartedAtEpochMs: Long? = null,
+    val focusDefaultDurationMin: Int = 25, // Saved Focus length (0 = Until turned off)
     val lockNowAllowlistMode: Boolean = false, // false = block selected/paced, true = block ALL except selected essentials
-    val lockNowCustomPackages: Set<String> = emptySet(), // blocklist targets (or allowlist essentials when allowlistMode = true)
+    val lockNowCustomPackages: Set<String> = emptySet(), // blocklist targets
     val lockNowAllowedPackages: Set<String> = emptySet(), // dedicated allowlist essentials so switching modes remembers both lists
     val mindfulPauseEnabled: Boolean = true,
     val mindfulPauseThreshold: Int = 10, // trigger calm pause when opened > 10 times today

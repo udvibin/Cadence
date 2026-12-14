@@ -146,18 +146,22 @@ fun SchedulesScreen(
                         }
                         HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
                         SettingValueRow(
-                            title = "Focus mode apps",
+                            title = "Focus settings",
                             subtitle = if (settings.lockNowAllowlistMode) {
-                                "Allow-only: locks everything except selected apps"
+                                "Allow-only · locks everything except selected"
                             } else {
-                                "Block-selected: locks only chosen apps"
+                                "Block-selected · locks chosen apps"
                             },
-                            valueText = if (settings.lockNowAllowlistMode) {
-                                "${settings.lockNowAllowedPackages.size} allowed"
-                            } else if (settings.lockNowCustomPackages.isEmpty()) {
-                                "All paced"
-                            } else {
-                                "${settings.lockNowCustomPackages.size} blocked"
+                            valueText = buildString {
+                                append(if (settings.focusDefaultDurationMin > 0) "${settings.focusDefaultDurationMin}m" else "Until off")
+                                append(" · ")
+                                if (settings.lockNowAllowlistMode) {
+                                    append("${settings.lockNowAllowedPackages.size} allowed")
+                                } else if (settings.lockNowCustomPackages.isEmpty()) {
+                                    append("Paced")
+                                } else {
+                                    append("${settings.lockNowCustomPackages.size} apps")
+                                }
                             },
                             onClick = { showLockNowAppPicker = true }
                         )
@@ -322,11 +326,12 @@ fun SchedulesScreen(
             initialAllowlistMode = settings.lockNowAllowlistMode,
             initialBlockedPackages = settings.lockNowCustomPackages,
             initialAllowedPackages = settings.lockNowAllowedPackages,
+            initialDefaultDurationMin = settings.focusDefaultDurationMin,
             installedApps = installedApps,
             strictLocked = settings.strictModeEnabled && settings.lockNowActive,
             onDismiss = { showLockNowAppPicker = false },
-            onSave = { allowlistMode, blocked, allowed ->
-                viewModel.setFocusConfig(allowlistMode, blocked, allowed)
+            onSave = { allowlistMode, blocked, allowed, durationMin ->
+                viewModel.setFocusConfig(allowlistMode, blocked, allowed, durationMin)
                 showLockNowAppPicker = false
             }
         )

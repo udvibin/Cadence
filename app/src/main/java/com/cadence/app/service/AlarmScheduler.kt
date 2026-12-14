@@ -80,6 +80,7 @@ class AlarmScheduler(private val context: Context) {
 
     companion object {
         const val ACTION_LOCK_NOW_EXPIRED = "com.cadence.app.action.LOCK_NOW_EXPIRED"
+        const val ACTION_STOP_FOCUS = "com.cadence.app.action.STOP_FOCUS"
         const val ACTION_SCHEDULE_BOUNDARY = "com.cadence.app.action.SCHEDULE_BOUNDARY"
         const val ACTION_WEEKLY_SUMMARY = "com.cadence.app.action.WEEKLY_SUMMARY"
         private const val REQ_LOCK_NOW = 4101

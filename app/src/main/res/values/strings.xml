@@ -1,11 +1,10 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Cadence</string>
     <string name="accessibility_service_label">Cadence App Timer &amp; Blocker</string>
     <string name="accessibility_service_description">Detects which app is currently open so Cadence can pace your session blocks, trigger haptic reminders, and enforce cooldowns or scheduled locks with near-zero battery usage. Cadence never reads screen content or text.</string>
     <string name="tile_lock_now_label">Cadence Focus</string>
     <string name="widget_quick_lock_label">Cadence Focus</string>
-    <string name="widget_quick_lock_desc">Interactive Focus lock toggle and quick timed Focus buttons (25m, 45m, 1h, ∞).</string>
+    <string name="widget_quick_lock_desc">One-tap Focus toggle using your saved Focus apps and timer.</string>
     <string name="widget_today_label">Cadence Today</string>
-    <string name="widget_today_desc">Today screen time, app opens, top apps, and interactive Focus lock timers.</string>
+    <string name="widget_today_desc">Today screen time, top apps, and one-tap Focus toggle.</string>
 </resources>

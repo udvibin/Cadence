@@ -150,6 +150,7 @@ class CadenceContainer(private val appContext: Context) {
                 scope.launch {
                     settingsStore.setLockNow(active = false, untilEpochMs = null)
                     alarmScheduler.scheduleLockNowExpiry(null)
+                    reminderManager.cancelFocusSessionNotification()
                     bumpStateAndWidgets()
                 }
             }
@@ -220,6 +221,7 @@ class CadenceContainer(private val appContext: Context) {
             alarmScheduler.scheduleLockNowExpiry(
                 if (settings.lockNowActive) settings.lockNowUntilEpochMs else null
             )
+            syncFocusNotification(settings)
             rescheduleNextScheduleAlarm()
 
             observeLiveChanges()
@@ -237,6 +239,7 @@ class CadenceContainer(private val appContext: Context) {
                 currentSettingsSnapshot = s
                 sessionEngine.updateSettings(s)
                 alarmScheduler.scheduleLockNowExpiry(if (s.lockNowActive) s.lockNowUntilEpochMs else null)
+                syncFocusNotification(s)
                 bumpStateAndWidgets()
             }
         }
@@ -308,20 +311,65 @@ class CadenceContainer(private val appContext: Context) {
         if (current.lockNowActive && !hasLockNowTargets()) {
             settingsStore.setLockNow(active = false, untilEpochMs = null)
             alarmScheduler.scheduleLockNowExpiry(null)
-            currentSettingsSnapshot = current.copy(lockNowActive = false, lockNowUntilEpochMs = null)
+            reminderManager.cancelFocusSessionNotification()
+            currentSettingsSnapshot = current.copy(
+                lockNowActive = false,
+                lockNowUntilEpochMs = null,
+                lockNowStartedAtEpochMs = null
+            )
             sessionEngine.updateSettings(currentSettingsSnapshot)
         }
     }
 
-    suspend fun extendLockNow(extraMinutes: Int, syncWidgets: Boolean = false): Boolean {
+    suspend fun syncFocusNotification(settings: GlobalSettings = currentSettingsSnapshot) {
+        val nowMs = System.currentTimeMillis()
+        val isActive = settings.lockNowActive &&
+            (settings.lockNowUntilEpochMs == null || settings.lockNowUntilEpochMs > nowMs)
+        if (!isActive) {
+            reminderManager.cancelFocusSessionNotification()
+            return
+        }
+        val scopeSummary = if (settings.lockNowAllowlistMode) {
+            val count = settings.lockNowAllowedPackages.size
+            if (count == 0) "Deep Focus · essentials only"
+            else "Allow only $count app${if (count == 1) "" else "s"}"
+        } else {
+            val count = if (settings.lockNowCustomPackages.isNotEmpty()) {
+                settings.lockNowCustomPackages.size
+            } else {
+                val rulesCount = database.appRuleDao().getAll().count { it.isEnabled }
+                val profilePkgs = database.lockProfileDao().getAllWithDetails()
+                    .filter { it.profile.isEnabled }
+                    .flatMap { p -> p.apps.map { it.packageName } }
+                    .toSet()
+                maxOf(rulesCount, profilePkgs.size)
+            }
+            if (count > 0) "Blocking $count app${if (count == 1) "" else "s"}" else "Blocking paced apps"
+        }
+        val canStopEarly = !(settings.strictModeEnabled && settings.lockNowUntilEpochMs != null)
+        reminderManager.showFocusSessionNotification(
+            untilEpochMs = settings.lockNowUntilEpochMs,
+            startedAtEpochMs = settings.lockNowStartedAtEpochMs ?: nowMs,
+            scopeSummary = scopeSummary,
+            canStopEarly = canStopEarly
+        )
+    }
+
+    suspend fun stopFocusMode(syncWidgets: Boolean = true): Boolean {
         awaitInitialHydration()
         val current = settingsStore.getCurrent()
-        if (!current.lockNowActive) return false
-        val baseMs = maxOf(current.lockNowUntilEpochMs ?: System.currentTimeMillis(), System.currentTimeMillis())
-        val nextUntil = baseMs + extraMinutes.coerceAtLeast(1) * 60_000L
-        settingsStore.setLockNow(active = true, untilEpochMs = nextUntil)
-        alarmScheduler.scheduleLockNowExpiry(nextUntil)
-        currentSettingsSnapshot = current.copy(lockNowActive = true, lockNowUntilEpochMs = nextUntil)
+        if (!current.lockNowActive) return true
+        if (current.strictModeEnabled && current.lockNowUntilEpochMs != null) {
+            return false
+        }
+        settingsStore.setLockNow(active = false, untilEpochMs = null, startedAtEpochMs = null)
+        alarmScheduler.scheduleLockNowExpiry(null)
+        reminderManager.cancelFocusSessionNotification()
+        currentSettingsSnapshot = current.copy(
+            lockNowActive = false,
+            lockNowUntilEpochMs = null,
+            lockNowStartedAtEpochMs = null
+        )
         sessionEngine.updateSettings(currentSettingsSnapshot)
         if (syncWidgets) {
             _engineRevision.value = _engineRevision.value + 1L
@@ -336,8 +384,9 @@ class CadenceContainer(private val appContext: Context) {
     suspend fun toggleLockNow(durationMinutes: Int? = null, syncWidgets: Boolean = false): Boolean {
         awaitInitialHydration()
         val current = settingsStore.getCurrent()
+        val nowMs = System.currentTimeMillis()
         val isCurrentlyActive = current.lockNowActive &&
-            (current.lockNowUntilEpochMs == null || current.lockNowUntilEpochMs > System.currentTimeMillis())
+            (current.lockNowUntilEpochMs == null || current.lockNowUntilEpochMs > nowMs)
 
         // Respect Strict Mode if trying to turn OFF an active timed Focus early
         if (isCurrentlyActive && durationMinutes == null && current.strictModeEnabled && current.lockNowUntilEpochMs != null) {
@@ -346,16 +395,28 @@ class CadenceContainer(private val appContext: Context) {
 
         val nextActive: Boolean
         val nextUntil: Long?
+        val nextStarted: Long?
         if (durationMinutes != null) {
             nextActive = true
+            nextStarted = nowMs
             nextUntil = if (durationMinutes > 0) {
-                System.currentTimeMillis() + durationMinutes * 60_000L
+                nowMs + durationMinutes * 60_000L
             } else {
                 null // Until turned off
             }
-        } else {
-            nextActive = !isCurrentlyActive
+        } else if (isCurrentlyActive) {
+            nextActive = false
+            nextStarted = null
             nextUntil = null
+        } else {
+            // 1-tap Focus activation uses the user's saved Focus session length from Focus Settings
+            nextActive = true
+            nextStarted = nowMs
+            nextUntil = if (current.focusDefaultDurationMin > 0) {
+                nowMs + current.focusDefaultDurationMin * 60_000L
+            } else {
+                null
+            }
         }
 
         // Never turn Focus ON when there are zero target apps to lock
@@ -363,10 +424,15 @@ class CadenceContainer(private val appContext: Context) {
             return false
         }
 
-        settingsStore.setLockNow(nextActive, nextUntil)
+        settingsStore.setLockNow(nextActive, nextUntil, nextStarted)
         alarmScheduler.scheduleLockNowExpiry(nextUntil)
-        currentSettingsSnapshot = current.copy(lockNowActive = nextActive, lockNowUntilEpochMs = nextUntil)
+        currentSettingsSnapshot = current.copy(
+            lockNowActive = nextActive,
+            lockNowUntilEpochMs = nextUntil,
+            lockNowStartedAtEpochMs = nextStarted
+        )
         sessionEngine.updateSettings(currentSettingsSnapshot)
+        syncFocusNotification(currentSettingsSnapshot)
         if (nextActive) {
             sessionEngine.reevaluateCurrentForeground()
         }
@@ -384,8 +450,15 @@ class CadenceContainer(private val appContext: Context) {
         val current = settingsStore.getCurrent()
         val until = current.lockNowUntilEpochMs
         if (current.lockNowActive && until != null && until <= System.currentTimeMillis()) {
-            settingsStore.setLockNow(false, null)
+            settingsStore.setLockNow(false, null, null)
             alarmScheduler.scheduleLockNowExpiry(null)
+            reminderManager.cancelFocusSessionNotification()
+            currentSettingsSnapshot = current.copy(
+                lockNowActive = false,
+                lockNowUntilEpochMs = null,
+                lockNowStartedAtEpochMs = null
+            )
+            sessionEngine.updateSettings(currentSettingsSnapshot)
             bumpStateAndWidgets()
         }
     }
@@ -406,6 +479,7 @@ class CadenceContainer(private val appContext: Context) {
         clearExpiredLockNowIfNeeded()
         rescheduleNextScheduleAlarm()
         val s = settingsStore.getCurrent()
+        syncFocusNotification(s)
         alarmScheduler.scheduleWeeklySummary(
             enabled = s.weeklySummaryEnabled,
             isoDayOfWeek = s.weeklySummaryDayOfWeek,

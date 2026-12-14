@@ -1,5 +1,7 @@
 package com.cadence.app.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -118,7 +122,6 @@ fun TodayScreen(
     val revision by viewModel.engineRevision.collectAsState()
 
     var menuExpanded by remember { mutableStateOf(false) }
-    var showFocusTimerPicker by remember { mutableStateOf(false) }
     var showFocusConfigSheet by remember { mutableStateOf(false) }
 
     val rulesByPkg = remember(rules) { rules.associateBy { it.packageName } }
@@ -310,7 +313,7 @@ fun TodayScreen(
                 )
             }
 
-            // Reimagined Focus Card (Allow-only OR Block-selected + 1-tap timed Focus sessions)
+            // Clean single-bar Focus control (no bubbles): 1 tap toggles saved Focus settings; tap bar to edit
             item {
                 val blockedCount = remember(settings.lockNowCustomPackages, rules, profiles) {
                     if (settings.lockNowCustomPackages.isNotEmpty()) {
@@ -327,6 +330,8 @@ fun TodayScreen(
                 FocusLockCard(
                     focusEnabled = settings.lockNowActive,
                     focusUntilEpochMs = settings.lockNowUntilEpochMs,
+                    focusStartedAtEpochMs = settings.lockNowStartedAtEpochMs,
+                    defaultDurationMin = settings.focusDefaultDurationMin,
                     allowlistMode = settings.lockNowAllowlistMode,
                     allowedCount = settings.lockNowAllowedPackages.size,
                     blockedCount = blockedCount,
@@ -337,22 +342,7 @@ fun TodayScreen(
                             viewModel.toggleLockNow()
                         }
                     },
-                    onStartTimed = { mins ->
-                        if (!settings.lockNowAllowlistMode && blockedCount == 0) {
-                            showFocusConfigSheet = true
-                        } else {
-                            viewModel.toggleLockNow(durationMinutes = mins)
-                        }
-                    },
-                    onExtend15m = { viewModel.extendLockNow(15) },
-                    onOpenTimerPicker = {
-                        if (!settings.lockNowAllowlistMode && blockedCount == 0) {
-                            showFocusConfigSheet = true
-                        } else {
-                            showFocusTimerPicker = true
-                        }
-                    },
-                    onConfigureApps = { showFocusConfigSheet = true }
+                    onConfigureFocus = { showFocusConfigSheet = true }
                 )
             }
 
@@ -402,37 +392,17 @@ fun TodayScreen(
         }
     }
 
-    if (showFocusTimerPicker) {
-        HapticDurationPickerDialog(
-            title = "Focus duration",
-            mode = HapticPickerMode.HOURS_MINUTES,
-            initialValue = 30 * 60,
-            minValue = 60,
-            maxValue = 8 * 3600,
-            clearButtonLabel = "Until off",
-            onDismiss = { showFocusTimerPicker = false },
-            onClear = {
-                viewModel.toggleLockNow(durationMinutes = 0)
-                showFocusTimerPicker = false
-            },
-            onConfirm = { sec ->
-                val mins = (sec / 60).coerceAtLeast(1)
-                viewModel.toggleLockNow(durationMinutes = mins)
-                showFocusTimerPicker = false
-            }
-        )
-    }
-
     if (showFocusConfigSheet) {
         FocusConfigSheet(
             initialAllowlistMode = settings.lockNowAllowlistMode,
             initialBlockedPackages = settings.lockNowCustomPackages,
             initialAllowedPackages = settings.lockNowAllowedPackages,
+            initialDefaultDurationMin = settings.focusDefaultDurationMin,
             installedApps = installedApps,
             strictLocked = settings.strictModeEnabled && settings.lockNowActive,
             onDismiss = { showFocusConfigSheet = false },
-            onSave = { allowlistMode, blocked, allowed ->
-                viewModel.setFocusConfig(allowlistMode, blocked, allowed)
+            onSave = { allowlistMode, blocked, allowed, durationMin ->
+                viewModel.setFocusConfig(allowlistMode, blocked, allowed, durationMin)
                 showFocusConfigSheet = false
             }
         )
@@ -443,14 +413,13 @@ fun TodayScreen(
 private fun FocusLockCard(
     focusEnabled: Boolean,
     focusUntilEpochMs: Long?,
+    focusStartedAtEpochMs: Long?,
+    defaultDurationMin: Int,
     allowlistMode: Boolean,
     allowedCount: Int,
     blockedCount: Int,
     onToggle: () -> Unit,
-    onStartTimed: (Int) -> Unit,
-    onExtend15m: () -> Unit,
-    onOpenTimerPicker: () -> Unit,
-    onConfigureApps: () -> Unit
+    onConfigureFocus: () -> Unit
 ) {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -466,18 +435,36 @@ private fun FocusLockCard(
 
     val focusActive = focusEnabled &&
         (focusUntilEpochMs == null || focusUntilEpochMs > nowMs)
-    val remSec = focusUntilEpochMs?.let {
-        ((it - nowMs) / 1000L).toInt().coerceAtLeast(0)
+    val remMs = focusUntilEpochMs?.let { (it - nowMs).coerceAtLeast(0L) }
+    val remSec = remMs?.let { (it / 1000L).toInt() }
+    val progressFraction = if (focusActive && focusUntilEpochMs != null && focusStartedAtEpochMs != null) {
+        val totalMs = (focusUntilEpochMs - focusStartedAtEpochMs).coerceAtLeast(1_000L)
+        ((remMs ?: 0L).toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        null
     }
-    val bgColor = if (focusActive) CadenceColors.lockNowActiveBg() else CadenceColors.Obsidian
+
+    val bgColor by animateColorAsState(
+        targetValue = if (focusActive) Color(0xFF3B38C9) else CadenceColors.Obsidian,
+        animationSpec = tween(durationMillis = 280),
+        label = "focusCardBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (focusActive) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
+        animationSpec = tween(durationMillis = 280),
+        label = "focusCardBorder"
+    )
     val shape = RoundedCornerShape(20.dp)
 
-    val scopeDesc = if (allowlistMode) {
-        if (allowedCount == 0) "Deep Focus · essentials only"
-        else "Allow only $allowedCount app${if (allowedCount == 1) "" else "s"}"
+    val durationText = if (defaultDurationMin > 0) {
+        formatDurationShort(defaultDurationMin * 60)
     } else {
-        if (blockedCount == 0) "Pick apps or switch to Allow-only"
-        else "Lock $blockedCount app${if (blockedCount == 1) "" else "s"}"
+        "Until off"
+    }
+    val scopeDesc = if (allowlistMode) {
+        if (allowedCount == 0) "Deep Focus" else "Allow $allowedCount app${if (allowedCount == 1) "" else "s"}"
+    } else {
+        if (blockedCount == 0) "Tap to configure" else "Lock $blockedCount app${if (blockedCount == 1) "" else "s"}"
     }
 
     Column(
@@ -485,13 +472,13 @@ private fun FocusLockCard(
             .fillMaxWidth()
             .clip(shape)
             .background(bgColor)
-            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
+            .border(1.dp, borderColor, shape)
+            .clickable(onClick = onConfigureFocus)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onConfigureApps)
-                .padding(start = 18.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
+                .padding(start = 18.dp, end = 16.dp, top = 16.dp, bottom = if (progressFraction != null) 13.dp else 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
@@ -500,91 +487,74 @@ private fun FocusLockCard(
                 tint = if (focusActive) Color.White else CadenceColors.MintDark,
                 modifier = Modifier.size(22.dp)
             )
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (focusActive) "Focus active" else "Focus",
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = Color.White
                 )
                 val sub = when {
-                    focusActive && remSec != null -> "${formatDurationClock(remSec)} left · $scopeDesc"
-                    focusActive -> "Until turned off · $scopeDesc"
-                    else -> "$scopeDesc · Tap to edit"
+                    focusActive && remSec == null -> "Until off · $scopeDesc"
+                    focusActive -> scopeDesc
+                    blockedCount == 0 && !allowlistMode -> "Tap to choose apps & timer"
+                    else -> "$durationText · $scopeDesc"
                 }
                 Text(
                     text = sub,
-                    style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
-                    color = Color.White.copy(alpha = 0.78f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = if (focusActive) 0.85f else 0.70f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            if (focusActive && remSec != null) {
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = formatDurationClock(remSec),
+                    style = MaterialTheme.typography.titleMedium.merge(TabularNumStyle),
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
             Switch(
                 checked = focusActive,
                 onCheckedChange = { onToggle() },
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = Color.White.copy(alpha = 0.35f),
+                    checkedThumbColor = Color(0xFF3B38C9),
+                    checkedTrackColor = Color.White,
                     uncheckedThumbColor = Color.White,
-                    uncheckedTrackColor = Color.White.copy(alpha = 0.2f),
+                    uncheckedTrackColor = Color.White.copy(alpha = 0.22f),
                     uncheckedBorderColor = Color.Transparent
                 )
             )
         }
 
-        HorizontalDivider(color = Color.White.copy(alpha = 0.09f))
-
-        // Interactive quick duration bar right inside the Focus card
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (focusActive) {
-                FocusMiniChip(label = "+15m", onClick = onExtend15m, modifier = Modifier.weight(1f))
-                FocusMiniChip(label = "Set time", onClick = onOpenTimerPicker, modifier = Modifier.weight(1f))
-                FocusMiniChip(label = "Apps", onClick = onConfigureApps, modifier = Modifier.weight(1f))
-            } else {
-                FocusMiniChip(label = "25m", onClick = { onStartTimed(25) }, modifier = Modifier.weight(1f))
-                FocusMiniChip(label = "45m", onClick = { onStartTimed(45) }, modifier = Modifier.weight(1f))
-                FocusMiniChip(label = "1h", onClick = { onStartTimed(60) }, modifier = Modifier.weight(1f))
-                FocusMiniChip(label = "Custom", onClick = onOpenTimerPicker, modifier = Modifier.weight(1f))
+        // Ultra-minimal flush progress rail at the bottom edge when a timed Focus session is running
+        if (progressFraction != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(Color.White.copy(alpha = 0.16f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progressFraction)
+                        .fillMaxHeight()
+                        .background(Color.White.copy(alpha = 0.85f))
+                )
             }
         }
     }
 }
 
-@Composable
-private fun FocusMiniChip(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.11f))
-            .clickable(onClick = onClick)
-            .padding(vertical = 7.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle),
-            fontWeight = FontWeight.SemiBold,
-            color = Color.White
-        )
-    }
-}
-
 /**
- * Clean bottom sheet for configuring Focus Mode:
- * Switch effortlessly between "Allow only" (locks everything EXCEPT essentials you pick)
- * and "Block selected" (locks only the specific apps you pick).
+ * Clean bottom sheet for Focus Settings:
+ * Configure saved session length, mode ("Allow only" vs "Block selected"), and apps in one place.
+ * Turning Focus on from Home, either widget, or Quick Settings runs these exact settings in 1 tap.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -592,15 +562,23 @@ fun FocusConfigSheet(
     initialAllowlistMode: Boolean,
     initialBlockedPackages: Set<String>,
     initialAllowedPackages: Set<String>,
+    initialDefaultDurationMin: Int,
     installedApps: List<InstalledAppInfo>,
     strictLocked: Boolean = false,
     onDismiss: () -> Unit,
-    onSave: (allowlistMode: Boolean, blockedPackages: Set<String>, allowedPackages: Set<String>) -> Unit
+    onSave: (
+        allowlistMode: Boolean,
+        blockedPackages: Set<String>,
+        allowedPackages: Set<String>,
+        defaultDurationMin: Int
+    ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var allowlistMode by remember { mutableStateOf(initialAllowlistMode) }
     var blockedPkgs by remember { mutableStateOf(initialBlockedPackages) }
     var allowedPkgs by remember { mutableStateOf(initialAllowedPackages) }
+    var durationMin by remember { mutableIntStateOf(initialDefaultDurationMin) }
+    var showDurationPicker by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
 
     val activeSet = if (allowlistMode) allowedPkgs else blockedPkgs
@@ -625,13 +603,52 @@ fun FocusConfigSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 650.dp)
+                .heightIn(max = 670.dp)
                 .padding(horizontal = 20.dp)
         ) {
             Text(
-                text = "Focus apps",
+                text = "Focus settings",
                 style = MaterialTheme.typography.titleLarge
             )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Clean inline Session Length row (opens tactile Haptic Wheel + Numpad picker)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(enabled = !strictLocked) { showDurationPicker = true }
+                    .padding(vertical = 12.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Session length",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Used whenever you turn Focus on",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = if (durationMin > 0) formatDurationShort(durationMin * 60) else "Until off",
+                    style = MaterialTheme.typography.titleSmall.merge(TabularNumStyle),
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = CadenceIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            HorizontalDivider(color = borderCol.copy(alpha = 0.65f))
             Spacer(modifier = Modifier.height(12.dp))
 
             // 2-Mode Segmented Switch: Allow only vs Block selected
@@ -662,7 +679,7 @@ fun FocusConfigSheet(
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = if (allowlistMode) {
-                    "Locks every app EXCEPT the ones checked below. Phone, Settings, and Cadence stay accessible."
+                    "Locks every app EXCEPT the ones checked below. Phone, Settings, Clock, Camera & Cadence stay open."
                 } else {
                     "Locks only the apps checked below (or all paced apps if none are checked)."
                 },
@@ -700,7 +717,7 @@ fun FocusConfigSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .heightIn(max = 330.dp)
+                    .heightIn(max = 290.dp)
             ) {
                 items(filteredApps, key = { it.packageName }) { app ->
                     val checked = app.packageName in activeSet
@@ -763,15 +780,34 @@ fun FocusConfigSheet(
                 TextButton(onClick = onDismiss) { Text("Cancel") }
                 Button(
                     enabled = !strictLocked,
-                    onClick = { onSave(allowlistMode, blockedPkgs, allowedPkgs) },
+                    onClick = { onSave(allowlistMode, blockedPkgs, allowedPkgs, durationMin) },
                     colors = ButtonDefaults.buttonColors(containerColor = accent),
                     shape = RoundedCornerShape(50)
                 ) {
-                    val countLabel = if (allowlistMode) "Save (${allowedPkgs.size} allowed)" else "Save"
-                    Text(countLabel, color = Color.White, modifier = Modifier.padding(horizontal = 6.dp))
+                    Text("Save", color = Color.White, modifier = Modifier.padding(horizontal = 8.dp))
                 }
             }
         }
+    }
+
+    if (showDurationPicker) {
+        HapticDurationPickerDialog(
+            title = "Focus length",
+            mode = HapticPickerMode.HOURS_MINUTES,
+            initialValue = (if (durationMin > 0) durationMin else 25) * 60,
+            minValue = 60,
+            maxValue = 8 * 3600,
+            clearButtonLabel = "Until off",
+            onDismiss = { showDurationPicker = false },
+            onClear = {
+                durationMin = 0
+                showDurationPicker = false
+            },
+            onConfirm = { sec ->
+                durationMin = (sec / 60).coerceAtLeast(1)
+                showDurationPicker = false
+            }
+        )
     }
 }
 

@@ -47,6 +47,7 @@ class BackupManager(
                 put("lockNowAllowlistMode", settings.lockNowAllowlistMode)
                 put("lockNowCustomPackages", JSONArray(settings.lockNowCustomPackages.toList()))
                 put("lockNowAllowedPackages", JSONArray(settings.lockNowAllowedPackages.toList()))
+                put("focusDefaultDurationMin", settings.focusDefaultDurationMin)
                 put("mindfulPauseEnabled", settings.mindfulPauseEnabled)
                 put("mindfulPauseThreshold", settings.mindfulPauseThreshold)
                 put("mindfulPauseDurationSec", settings.mindfulPauseDurationSec)
@@ -143,6 +144,7 @@ class BackupManager(
                     lockNowAllowlistMode = s.optBoolean("lockNowAllowlistMode", current.lockNowAllowlistMode),
                     lockNowCustomPackages = lockNowCustom,
                     lockNowAllowedPackages = lockNowAllowed,
+                    focusDefaultDurationMin = s.optInt("focusDefaultDurationMin", current.focusDefaultDurationMin),
                     mindfulPauseEnabled = s.optBoolean("mindfulPauseEnabled", current.mindfulPauseEnabled),
                     mindfulPauseThreshold = s.optInt("mindfulPauseThreshold", current.mindfulPauseThreshold),
                     mindfulPauseDurationSec = s.optInt("mindfulPauseDurationSec", current.mindfulPauseDurationSec)

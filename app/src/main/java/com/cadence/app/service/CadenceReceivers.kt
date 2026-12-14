@@ -51,6 +51,9 @@ class CadenceAlarmReceiver : BroadcastReceiver() {
                         WidgetUpdater.updateAll(context)
                         LockNowTileService.requestListeningUpdate(context)
                     }
+                    AlarmScheduler.ACTION_STOP_FOCUS -> {
+                        container.stopFocusMode(syncWidgets = true)
+                    }
                     AlarmScheduler.ACTION_SCHEDULE_BOUNDARY -> {
                         container.sessionEngine.reevaluateCurrentForeground()
                         container.rescheduleNextScheduleAlarm()
