@@ -75,6 +75,17 @@ import kotlinx.coroutines.delay
  */
 class BlockActivity : ComponentActivity() {
 
+    private data class BlockPayload(
+        val targetPackage: String,
+        val reason: LockReason,
+        val detail: String,
+        val unlockAtEpochMs: Long?,
+        val canEmergency: Boolean,
+        val remainingPasses: Int
+    )
+
+    private val payloadState = mutableStateOf<BlockPayload?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -85,21 +96,20 @@ class BlockActivity : ComponentActivity() {
             }
         })
 
+        payloadState.value = parsePayload(intent)
         val container = (application as CadenceApp).container
-        val targetPackage = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
-        val reasonName = intent.getStringExtra(EXTRA_REASON)
-        val reason = LockReason.entries.firstOrNull { it.name == reasonName } ?: LockReason.COOLDOWN
-        val detail = intent.getStringExtra(EXTRA_DETAIL).orEmpty()
-        val unlockAtEpochMs = intent.getLongExtra(EXTRA_UNLOCK_AT, 0L).takeIf { it > 0L }
-        val canEmergency = intent.getBooleanExtra(EXTRA_CAN_EMERGENCY, false)
-        val remainingPasses = intent.getIntExtra(EXTRA_PASSES, 0)
-
-        val appLabel = container.installedApps.getAppLabel(targetPackage)
-        val todayUsage = container.sessionEngine.getDailyUsage(targetPackage)
-        val emergencyExtSec = container.currentSettingsSnapshot.defaultEmergencyExtensionSec
-        val themeMode = container.currentSettingsSnapshot.themeMode
 
         setContent {
+            val payload = payloadState.value ?: return@setContent
+            val appLabel = remember(payload.targetPackage) {
+                container.installedApps.getAppLabel(payload.targetPackage)
+            }
+            val todayUsage = remember(payload) {
+                container.sessionEngine.getDailyUsage(payload.targetPackage)
+            }
+            val emergencyExtSec = container.currentSettingsSnapshot.defaultEmergencyExtensionSec
+            val themeMode = container.currentSettingsSnapshot.themeMode
+
             val darkTheme = when (themeMode) {
                 AppThemeMode.DARK -> true
                 AppThemeMode.LIGHT -> false
@@ -107,19 +117,19 @@ class BlockActivity : ComponentActivity() {
             }
             CadenceTheme(darkTheme = darkTheme) {
                 BlockScreen(
-                    packageName = targetPackage,
+                    packageName = payload.targetPackage,
                     appLabel = appLabel,
-                    reason = reason,
-                    detail = detail,
-                    unlockAtEpochMs = unlockAtEpochMs,
+                    reason = payload.reason,
+                    detail = payload.detail,
+                    unlockAtEpochMs = payload.unlockAtEpochMs,
                     usedTodaySec = todayUsage.totalForegroundSec,
                     blocksCompleted = todayUsage.blocksCompleted,
-                    canEmergencyUnlock = canEmergency,
-                    remainingPasses = remainingPasses,
+                    canEmergencyUnlock = payload.canEmergency,
+                    remainingPasses = payload.remainingPasses,
                     emergencyExtensionSec = emergencyExtSec,
                     onGoHome = { goHomeAndFinish() },
                     onEmergencyUnlockConfirmed = {
-                        if (container.sessionEngine.grantEmergencyUnlock(targetPackage)) {
+                        if (container.sessionEngine.grantEmergencyUnlock(payload.targetPackage)) {
                             container.reminderManager.vibrateLockConfirmation()
                             finish()
                         }
@@ -128,6 +138,30 @@ class BlockActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        payloadState.value = parsePayload(intent)
+    }
+
+    private fun parsePayload(intent: Intent?): BlockPayload {
+        val targetPackage = intent?.getStringExtra(EXTRA_PACKAGE).orEmpty()
+        val reasonName = intent?.getStringExtra(EXTRA_REASON)
+        val reason = LockReason.entries.firstOrNull { it.name == reasonName } ?: LockReason.COOLDOWN
+        val detail = intent?.getStringExtra(EXTRA_DETAIL).orEmpty()
+        val unlockAtEpochMs = intent?.getLongExtra(EXTRA_UNLOCK_AT, 0L)?.takeIf { it > 0L }
+        val canEmergency = intent?.getBooleanExtra(EXTRA_CAN_EMERGENCY, false) ?: false
+        val remainingPasses = intent?.getIntExtra(EXTRA_PASSES, 0) ?: 0
+        return BlockPayload(
+            targetPackage = targetPackage,
+            reason = reason,
+            detail = detail,
+            unlockAtEpochMs = unlockAtEpochMs,
+            canEmergency = canEmergency,
+            remainingPasses = remainingPasses
+        )
     }
 
     private fun goHomeAndFinish() {
@@ -275,8 +309,13 @@ private fun BlockScreen(
                         textAlign = TextAlign.Center
                     )
 
+                    val headingTitle = if (reason == LockReason.COOLDOWN && unlockAtEpochMs == null) {
+                        "Session block complete"
+                    } else {
+                        reason.title
+                    }
                     Text(
-                        text = reason.title,
+                        text = headingTitle,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = accent

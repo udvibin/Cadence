@@ -9,6 +9,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.view.accessibility.AccessibilityEvent
+import android.view.inputmethod.InputMethodManager
+import androidx.core.content.ContextCompat
 import com.cadence.app.CadenceApp
 import com.cadence.app.domain.AppLockStatus
 import com.cadence.app.ui.BlockActivity
@@ -25,12 +27,15 @@ class CadenceAccessibilityService : AccessibilityService() {
 
     private var screenReceiver: BroadcastReceiver? = null
     private var lastHandledPackage: String? = null
+    @Volatile
+    private var ignoredImePackages: Set<String> = emptySet()
 
     private val ignoredPackages = setOf(
         "com.android.systemui",
         "android",
         "com.google.android.inputmethod.latin",
         "com.samsung.android.honeyboard",
+        "com.samsung.android.app.cocktailbarservice", // Samsung Edge Panel overlay
         "com.android.permissioncontroller",
         "com.google.android.permissioncontroller"
     )
@@ -38,14 +43,25 @@ class CadenceAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
+        refreshIgnoredImePackages()
         registerScreenReceiver()
         (application as? CadenceApp)?.container?.ensureEngineHydrated()
+    }
+
+    private fun refreshIgnoredImePackages() {
+        runCatching {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            ignoredImePackages = imm?.enabledInputMethodList
+                ?.mapNotNull { it.packageName }
+                ?.toSet()
+                .orEmpty()
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        if (pkg.isBlank() || pkg in ignoredPackages) return
+        if (pkg.isBlank() || pkg in ignoredPackages || pkg in ignoredImePackages) return
 
         // Ignore transient non-activity dialogs/toasts from system overlays
         val className = event.className?.toString() ?: ""
@@ -147,7 +163,7 @@ class CadenceAccessibilityService : AccessibilityService() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
         }
-        registerReceiver(receiver, filter)
+        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         screenReceiver = receiver
     }
 

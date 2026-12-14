@@ -170,6 +170,17 @@ class CadenceContainer(private val appContext: Context) {
                 todayUsage = usage,
                 runtimeStates = runtime
             )
+            // Seed today's existing foreground usage from Android UsageStatsManager so daily caps
+            // match the exact usage shown on Home even when added mid-day.
+            runCatching {
+                val sysToday = screenTime.getTodaySummary(
+                    dailyResetMinute = settings.dailyResetMinute,
+                    excludedPackages = settings.excludedScreenTimePackages
+                )
+                sessionEngine.seedDailyUsageFromSystem(
+                    sysToday.appStats.associate { it.packageName to it.totalForegroundSec }
+                )
+            }
             hydratedDeferred.complete(Unit)
 
             // Keep SQLite compact: prune daily_usage rows older than 30 days

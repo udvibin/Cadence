@@ -104,6 +104,9 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
                 excludedPackages = s.excludedScreenTimePackages
             )
             _todaySummary.value = summary
+            container.sessionEngine.seedDailyUsageFromSystem(
+                summary.appStats.associate { it.packageName to it.totalForegroundSec }
+            )
 
             val prefetchPkgs = LinkedHashSet<String>(16)
             summary.appStats.take(12).forEach { prefetchPkgs.add(it.packageName) }

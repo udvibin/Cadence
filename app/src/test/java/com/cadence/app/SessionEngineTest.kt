@@ -360,4 +360,71 @@ class SessionEngineTest {
         engine.updateRules(listOf(rule))
         assertFalse(engine.evaluateLockStatus(chrome).isLocked)
     }
+
+    @Test
+    fun zeroCooldownEmitsNullUnlockTimestampSoBlockScreenStaysOpen() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        engine.hydrate(
+            settings = GlobalSettings(),
+            rules = listOf(
+                AppRuleEntity(
+                    packageName = ig,
+                    sessionBlockSec = 60,
+                    cooldownSec = 0, // None
+                    reminderLeadTimesCsv = ""
+                )
+            ),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(),
+            runtimeStates = emptyList()
+        )
+
+        engine.onForegroundAppChanged(ig)
+        scheduler.fire(clock)
+
+        assertEquals(1, cb.locks.size)
+        assertEquals(LockReason.COOLDOWN, cb.locks[0].second.reason)
+        assertEquals(null, cb.locks[0].second.unlockAtEpochMs)
+    }
+
+    @Test
+    fun midDaySeededSystemUsageEnforcesRemainingDailyBudgetAccurately() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        engine.hydrate(
+            settings = GlobalSettings(),
+            rules = listOf(
+                AppRuleEntity(
+                    packageName = ig,
+                    dailyLimitSec = 45 * 60, // 45m daily cap
+                    sessionBlockSec = 10 * 60,
+                    cooldownSec = 600,
+                    reminderLeadTimesCsv = ""
+                )
+            ),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(), // 0s in Room initially
+            runtimeStates = emptyList()
+        )
+
+        // System UsageStatsManager already recorded 42m today -> only 3m should remain!
+        engine.seedDailyUsageFromSystem(mapOf(ig to 42 * 60))
+        engine.onForegroundAppChanged(ig)
+        assertEquals(180_000L, scheduler.scheduledDelayMs)
+
+        scheduler.fire(clock)
+        assertEquals(1, cb.locks.size)
+        assertEquals(LockReason.DAILY_LIMIT, cb.locks[0].second.reason)
+    }
 }

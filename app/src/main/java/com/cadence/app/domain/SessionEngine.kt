@@ -133,6 +133,34 @@ class SessionEngine(
     }
 
     @Synchronized
+    fun seedDailyUsageFromSystem(statsByPkg: Map<String, Int>) {
+        if (statsByPkg.isEmpty()) return
+        checkDailyRolloverLocked()
+        for ((pkg, systemSec) in statsByPkg) {
+            if (systemSec <= 0) continue
+            val existing = usageByPkg[pkg] ?: DailyUsageEntity(currentDateKey, pkg)
+            if (systemSec > existing.totalForegroundSec) {
+                usageByPkg[pkg] = existing.copy(totalForegroundSec = systemSec)
+                if (activePackage == pkg) {
+                    val delta = currentActiveElapsedSecLocked()
+                    if (systemSec > activeDailyBaseSec + delta) {
+                        activeDailyBaseSec = (systemSec - delta).coerceAtLeast(0)
+                    }
+                }
+            }
+        }
+        activePackage?.let { pkg ->
+            val status = evaluateLockStatusLocked(pkg)
+            if (status.isLocked) {
+                stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
+                callback.onEnforceLock(pkg, status)
+            } else {
+                scheduleNextDeadlineLocked(pkg)
+            }
+        }
+    }
+
+    @Synchronized
     fun clearRuntimeState(packageName: String) {
         if (activePackage == packageName) {
             stopActiveSessionLocked(commitElapsed = false, recordGraceStart = false)
@@ -537,12 +565,12 @@ class SessionEngine(
             val status = if (cooldownUntil > nowEpoch) {
                 evaluateLockStatusLocked(expectedPackage)
             } else {
-                // Cooldown = 0 -> kick out cleanly for a single block completion
+                // Cooldown = 0 -> keep BlockActivity open cleanly until user taps Go Home
                 AppLockStatus(
                     isLocked = true,
                     reason = LockReason.COOLDOWN,
                     detailLabel = "${formatDurationShort(blockLimit)} session block complete",
-                    unlockAtEpochMs = nowEpoch,
+                    unlockAtEpochMs = null,
                     canEmergencyUnlock = false
                 )
             }

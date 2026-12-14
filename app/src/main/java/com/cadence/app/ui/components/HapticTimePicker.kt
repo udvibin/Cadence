@@ -46,6 +46,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
@@ -87,11 +88,14 @@ fun HapticWheelColumn(
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    val centeredIndex by remember {
+    val itemHeight = 48.dp
+    val halfItemPx = with(LocalDensity.current) { (itemHeight / 2).roundToPx() }
+
+    val centeredIndex by remember(halfItemPx, values.size) {
         derivedStateOf {
             val offset = listState.firstVisibleItemScrollOffset
             val base = listState.firstVisibleItemIndex
-            val candidate = if (offset > 60) base + 1 else base
+            val candidate = if (offset > halfItemPx) base + 1 else base
             candidate.coerceIn(0, (values.size - 1).coerceAtLeast(0))
         }
     }
@@ -140,7 +144,6 @@ fun HapticWheelColumn(
         }
     }
 
-    val itemHeight = 48.dp
     val accent = CadenceColors.indigoAccent()
 
     Box(
