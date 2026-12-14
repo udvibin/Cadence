@@ -326,4 +326,38 @@ class SessionEngineTest {
         engine.onScreenOff()
         assertEquals(listOf(ig, ig), cb.clearedReminders)
     }
+
+    @Test
+    fun clearRuntimeStateRemovesStaleCooldownWhenRuleDeletedAndReadded() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val chrome = "com.android.chrome"
+        val rule = AppRuleEntity(
+            packageName = chrome,
+            sessionBlockSec = 60,
+            cooldownSec = 900,
+            reminderLeadTimesCsv = ""
+        )
+        engine.hydrate(
+            settings = GlobalSettings(),
+            rules = listOf(rule),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(),
+            runtimeStates = emptyList()
+        )
+
+        engine.onForegroundAppChanged(chrome)
+        scheduler.fire(clock) // block ends -> enters 15m cooldown
+        assertTrue(engine.evaluateLockStatus(chrome).isLocked)
+
+        // Delete rule & clear runtime state -> re-adding rule must start unlocked!
+        engine.updateRules(emptyList())
+        engine.clearRuntimeState(chrome)
+        engine.updateRules(listOf(rule))
+        assertFalse(engine.evaluateLockStatus(chrome).isLocked)
+    }
 }

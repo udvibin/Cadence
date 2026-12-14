@@ -149,13 +149,13 @@ private fun TodayDashboardContent(
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
     }
 
-    val cardBg = ColorProvider(day = Color.White, night = Color(0xFF131722))
-    val titleFg = ColorProvider(day = Color(0xFF0F172A), night = Color(0xFFF8FAFC))
-    val subFg = ColorProvider(day = Color(0xFF64748B), night = Color(0xFF94A3B8))
+    val cardBg = ColorProvider(day = Color(0xFFFAF8F3), night = Color(0xFF141824))
+    val titleFg = ColorProvider(day = Color(0xFF16181D), night = Color(0xFFF5F4F0))
+    val subFg = ColorProvider(day = Color(0xFF61646F), night = Color(0xFF9096A8))
     val pillBg = if (isLockNowActive) {
-        ColorProvider(day = Color(0xFF4F46E5), night = Color(0xFF4F46E5))
+        ColorProvider(day = Color(0xFF2D2A8A), night = Color(0xFF34319E))
     } else {
-        ColorProvider(day = Color(0xFF0F172A), night = Color(0xFF1E293B))
+        ColorProvider(day = Color(0xFF161922), night = Color(0xFF1E2332))
     }
     val pillFg = ColorProvider(day = Color.White, night = Color.White)
 

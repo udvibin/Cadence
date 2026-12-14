@@ -138,14 +138,7 @@ fun SettingsScreen(
         }
     }
 
-    val grantedCoreCount = listOf(
-        health.usageAccessGranted,
-        health.accessibilityEnabled,
-        health.overlayGranted,
-        health.notificationsGranted,
-        health.batteryOptimizationIgnored
-    ).count { it }
-
+    val grantedCoreCount = health.grantedCount
     val borderCol = CadenceColors.cardBorder()
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
@@ -193,9 +186,9 @@ fun SettingsScreen(
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = if (health.allCoreGranted) "All active" else "$grantedCoreCount of 5 active",
+                                    text = if (health.allGranted) "All 3 active" else "$grantedCoreCount of 3 active",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (health.allCoreGranted) CadenceColors.Mint else CadenceColors.Amber,
+                                    color = if (health.allGranted) CadenceColors.Mint else CadenceColors.Amber,
                                     fontWeight = FontWeight.Medium
                                 )
                             }
@@ -228,17 +221,8 @@ fun SettingsScreen(
                                 )
                                 HorizontalDivider(color = borderCol.copy(alpha = 0.45f))
                                 PermissionStatusRow(
-                                    title = "Display Over Other Apps",
-                                    subtitle = "Reliable full-screen lock display",
-                                    granted = health.overlayGranted,
-                                    icon = CadenceIcons.Layers,
-                                    accentColor = CadenceColors.Violet,
-                                    onAction = { runCatching { context.startActivity(PermissionChecker.overlayPermissionIntent(context)) } }
-                                )
-                                HorizontalDivider(color = borderCol.copy(alpha = 0.45f))
-                                PermissionStatusRow(
                                     title = "Notifications",
-                                    subtitle = "Pre-expiry warnings & Weekly summary",
+                                    subtitle = "Pre-expiry nudges & Weekly summary",
                                     granted = health.notificationsGranted,
                                     icon = CadenceIcons.NotificationsActive,
                                     accentColor = CadenceColors.Amber,
@@ -247,26 +231,6 @@ fun SettingsScreen(
                                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                         }
                                     }
-                                )
-                                HorizontalDivider(color = borderCol.copy(alpha = 0.45f))
-                                PermissionStatusRow(
-                                    title = "Unrestricted Battery",
-                                    subtitle = "Prevents OEM killers from pausing schedules",
-                                    granted = health.batteryOptimizationIgnored,
-                                    icon = CadenceIcons.BatterySaver,
-                                    accentColor = CadenceColors.Mint,
-                                    actionLabel = "Allow",
-                                    onAction = { runCatching { context.startActivity(PermissionChecker.batteryOptimizationIntent(context)) } }
-                                )
-                                HorizontalDivider(color = borderCol.copy(alpha = 0.45f))
-                                PermissionStatusRow(
-                                    title = "Exact Alarms",
-                                    subtitle = "Exact schedule & weekly summary timing",
-                                    granted = health.exactAlarmsGranted,
-                                    icon = CadenceIcons.Alarm,
-                                    accentColor = CadenceColors.Indigo,
-                                    actionLabel = "Allow",
-                                    onAction = { runCatching { context.startActivity(PermissionChecker.exactAlarmSettingsIntent(context)) } }
                                 )
                             }
                         }

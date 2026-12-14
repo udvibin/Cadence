@@ -51,7 +51,11 @@ class QuickLockWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val app = context.applicationContext as? CadenceApp
         val settings = app?.container?.settingsStore?.getCurrent()
-        val rulesCount = app?.container?.database?.appRuleDao()?.getAll()?.count { it.isEnabled } ?: 0
+        val rulesPkgs = app?.container?.database?.appRuleDao()?.getAll()
+            ?.filter { it.isEnabled }?.map { it.packageName }.orEmpty()
+        val profilePkgs = app?.container?.database?.lockProfileDao()?.getAllWithDetails()
+            ?.filter { it.profile.isEnabled }?.flatMap { p -> p.apps.map { it.packageName } }.orEmpty()
+        val rulesCount = (rulesPkgs + profilePkgs).toSet().size
 
         val nowMs = System.currentTimeMillis()
         val isLocked = settings != null && settings.lockNowActive &&
@@ -92,9 +96,9 @@ private fun QuickLockContent(
     val isWide = size.width >= 220.dp
 
     val bgColor = if (isLocked) {
-        ColorProvider(day = Color(0xFF4F46E5), night = Color(0xFF4F46E5))
+        ColorProvider(day = Color(0xFF2D2A8A), night = Color(0xFF34319E))
     } else {
-        ColorProvider(day = Color(0xFF0F172A), night = Color(0xFF131722))
+        ColorProvider(day = Color(0xFF161922), night = Color(0xFF161922))
     }
     val fgColor = ColorProvider(day = Color.White, night = Color.White)
     val subColor = ColorProvider(day = Color(0xFFCBD5E1), night = Color(0xFFCBD5E1))

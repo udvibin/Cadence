@@ -23,10 +23,19 @@ class InstalledAppsRepository(private val context: Context) {
     private var cachedApps: List<InstalledAppInfo>? = null
 
     @Volatile
+    private var cachedLaunchablePkgs: Set<String>? = null
+
+    @Volatile
     private var launcherQueried = false
 
     @Volatile
     private var cachedLauncherPackage: String? = null
+
+    suspend fun getLaunchablePackageSet(): Set<String> {
+        cachedLaunchablePkgs?.let { return it }
+        getLaunchableApps(forceRefresh = false)
+        return cachedLaunchablePkgs ?: emptySet()
+    }
 
     suspend fun getLaunchableApps(forceRefresh: Boolean = false): List<InstalledAppInfo> {
         if (!forceRefresh) {
@@ -50,6 +59,7 @@ class InstalledAppsRepository(private val context: Context) {
                 )
             }.sortedBy { it.label.lowercase() }
             cachedApps = list
+            cachedLaunchablePkgs = seen
             list
         }
     }

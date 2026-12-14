@@ -218,11 +218,11 @@ private fun BlockScreen(
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            accent.copy(alpha = 0.14f),
+                            accent.copy(alpha = 0.08f),
                             Color.Transparent
                         ),
                         center = Offset(size.width / 2f, size.height * 0.28f),
-                        radius = size.width * 0.75f
+                        radius = size.width * 0.72f
                     )
                 )
             }

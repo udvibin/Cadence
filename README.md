@@ -17,7 +17,7 @@ Cadence pairs all-app daily and weekly screen time analytics with **session bloc
 - **Daily Caps + Session Blocks** — Combine a total daily limit (e.g., 45m/day) with short focused blocks (e.g., 5m per session) so you don't burn an entire day's allowance in one scroll session.
 - **Configurable Grace Window** — Briefly switching away and returning within your grace window (e.g., 10–15s) resumes the active block seamlessly instead of resetting the clock.
 - **Post-Block Cooldowns** — Optional calm cooldown period between blocks before an app unlocks again.
-- **Pre-Expiry Nudges** — Configurable lead-time reminders via gentle haptics, silent notifications, or both before a block or daily cap ends.
+- **Pre-Expiry Nudges** — Automatic gentle haptics + heads-up notification before a block or daily cap ends, which disappears immediately as soon as you close the app.
 
 ### Lock Now, Schedules & Guardrails
 - **1-Tap Lock Now** — Immediately lock paced (or custom-selected) apps indefinitely or for a timed duration using a tactile scroll-wheel picker, from the home screen, Quick Settings tile, or Glance widget.
@@ -28,8 +28,20 @@ Cadence pairs all-app daily and weekly screen time analytics with **session bloc
 
 ### Editorial Minimal Design
 - **Warm Editorial Sand** & **Midnight Dark** themes (plus System auto) with bundled offline **Outfit** and **Plus Jakarta Sans** variable fonts.
-- **Tactile Haptic Wheel Pickers** — Scroll-wheel duration pickers firing `CLOCK_TICK` haptics instead of cluttered chip grids.
+- **Tactile Haptic Wheel & Numpad Pickers** — Scroll-wheel duration pickers firing `CLOCK_TICK` haptics, or tap the center number to type directly with the Android numeric keypad.
 - **Zero Fluff** — No bottom navigation bar, scrolling top headers, unboxed adaptive app icons, 3-row app timer sheet with collapsible `More options`, and a serene 6-row Settings screen.
+
+---
+
+## Minimal Permissions (Strictly What's Needed)
+
+Cadence requests **only 3 user-facing permissions** (plus silent install-time `VIBRATE` and `RECEIVE_BOOT_COMPLETED`, and scoped `<queries>` limited strictly to launchable apps and the home launcher):
+
+1. **Usage Access** (`PACKAGE_USAGE_STATS`) — On-demand daily & 7-day screen time charts.
+2. **Accessibility Service** (`canRetrieveWindowContent="false"`, `typeWindowStateChanged` only) — Instant zero-polling app-switch detection and BAL-compliant lock screen launch.
+3. **Notifications** (`POST_NOTIFICATIONS`) — Pre-expiry heads-up reminders (auto-dismissed the moment you close the app) and the weekly screen time digest.
+
+Intentionally **omitted**: `INTERNET`, `ACCESS_NETWORK_STATE`, `SYSTEM_ALERT_WINDOW`, `SCHEDULE_EXACT_ALARM`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, `FOREGROUND_SERVICE`, and `QUERY_ALL_PACKAGES`.
 
 ---
 

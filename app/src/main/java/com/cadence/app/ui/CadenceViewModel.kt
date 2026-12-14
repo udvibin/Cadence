@@ -184,7 +184,9 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
             container.database.appRuleDao().deleteByPackage(packageName)
             container.database.scheduleWindowDao().clearForPackage(packageName)
             container.database.runtimeStateDao().delete(packageName)
-            _statusMessage.value = "Removed rule for ${container.installedApps.getAppLabel(packageName)}"
+            container.sessionEngine.clearRuntimeState(packageName)
+            container.disableLockNowIfNoTargets()
+            _statusMessage.value = "Removed timer for ${container.installedApps.getAppLabel(packageName)}"
         }
     }
 
@@ -192,7 +194,12 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val ok = container.toggleLockNow(durationMinutes)
             if (!ok) {
-                _statusMessage.value = "Strict Mode prevents turning off a timed Lock Now early."
+                val hasTargets = container.hasLockNowTargets()
+                _statusMessage.value = if (!hasTargets) {
+                    "Add a timer to at least one app first."
+                } else {
+                    "Strict Mode prevents turning off a timed Lock Now early."
+                }
             }
         }
     }

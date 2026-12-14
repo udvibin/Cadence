@@ -58,6 +58,9 @@ class CadenceContainer(private val appContext: Context) {
         private set
 
     private val hydratedDeferred = CompletableDeferred<Unit>()
+    val isHydrated: Boolean
+        get() = hydratedDeferred.isCompleted
+
     @Volatile
     private var hydrationStarted = false
 
@@ -169,6 +172,13 @@ class CadenceContainer(private val appContext: Context) {
             )
             hydratedDeferred.complete(Unit)
 
+            // Keep SQLite compact: prune daily_usage rows older than 30 days
+            runCatching {
+                val cutoffKey = java.time.LocalDate.now().minusDays(30)
+                    .format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE)
+                database.dailyUsageDao().pruneOlderThan(cutoffKey)
+            }
+
             alarmScheduler.scheduleWeeklySummary(
                 enabled = settings.weeklySummaryEnabled,
                 isoDayOfWeek = settings.weeklySummaryDayOfWeek,
@@ -201,6 +211,7 @@ class CadenceContainer(private val appContext: Context) {
         scope.launch {
             database.appRuleDao().observeAll().drop(1).collect { rules ->
                 sessionEngine.updateRules(rules)
+                disableLockNowIfNoTargets()
                 bumpStateAndWidgets()
             }
         }
@@ -210,6 +221,7 @@ class CadenceContainer(private val appContext: Context) {
                 database.scheduleWindowDao().observeAllPerApp()
             ) { profiles, perApp -> profiles to perApp }.drop(1).collect { (profiles, perApp) ->
                 sessionEngine.updateSchedules(profiles, perApp)
+                disableLockNowIfNoTargets()
                 val nextMs = ScheduleEvaluator.nextGlobalScheduleTransitionEpochMs(
                     profiles = profiles,
                     perAppWindows = perApp,
@@ -218,6 +230,23 @@ class CadenceContainer(private val appContext: Context) {
                 alarmScheduler.scheduleNextScheduleBoundary(nextMs)
                 bumpStateAndWidgets()
             }
+        }
+    }
+
+    suspend fun hasLockNowTargets(): Boolean {
+        val current = settingsStore.getCurrent()
+        if (current.lockNowCustomPackages.isNotEmpty()) return true
+        if (database.appRuleDao().getAll().any { it.isEnabled }) return true
+        return database.lockProfileDao().getAllWithDetails().any { it.profile.isEnabled && it.apps.isNotEmpty() }
+    }
+
+    suspend fun disableLockNowIfNoTargets() {
+        val current = settingsStore.getCurrent()
+        if (current.lockNowActive && !hasLockNowTargets()) {
+            settingsStore.setLockNow(active = false, untilEpochMs = null)
+            alarmScheduler.scheduleLockNowExpiry(null)
+            currentSettingsSnapshot = current.copy(lockNowActive = false, lockNowUntilEpochMs = null)
+            sessionEngine.updateSettings(currentSettingsSnapshot)
         }
     }
 
@@ -244,6 +273,11 @@ class CadenceContainer(private val appContext: Context) {
         } else {
             nextActive = !isCurrentlyActive
             nextUntil = null
+        }
+
+        // Never turn Lock Now ON when there are zero target apps to lock
+        if (nextActive && !hasLockNowTargets()) {
+            return false
         }
 
         settingsStore.setLockNow(nextActive, nextUntil)

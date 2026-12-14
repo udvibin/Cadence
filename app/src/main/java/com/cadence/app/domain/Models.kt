@@ -119,13 +119,16 @@ data class GlobalSettings(
 data class PermissionHealth(
     val usageAccessGranted: Boolean,
     val accessibilityEnabled: Boolean,
-    val overlayGranted: Boolean,
-    val notificationsGranted: Boolean,
-    val batteryOptimizationIgnored: Boolean,
-    val exactAlarmsGranted: Boolean
+    val notificationsGranted: Boolean
 ) {
     val allCoreGranted: Boolean
-        get() = usageAccessGranted && accessibilityEnabled && overlayGranted
+        get() = usageAccessGranted && accessibilityEnabled
+
+    val allGranted: Boolean
+        get() = usageAccessGranted && accessibilityEnabled && notificationsGranted
+
+    val grantedCount: Int
+        get() = listOf(usageAccessGranted, accessibilityEnabled, notificationsGranted).count { it }
 }
 
 fun formatDurationShort(totalSec: Int): String {

@@ -1,14 +1,18 @@
 package com.cadence.app.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.view.accessibility.AccessibilityEvent
 import com.cadence.app.CadenceApp
 import com.cadence.app.domain.AppLockStatus
 import com.cadence.app.ui.BlockActivity
+import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 
 /**
@@ -55,7 +59,17 @@ class CadenceAccessibilityService : AccessibilityService() {
         // Forward even when switching into Cadence itself so any active paced app
         // pauses immediately and dismisses its pre-expiry reminder notification.
         val container = (application as? CadenceApp)?.container ?: return
-        container.sessionEngine.onForegroundAppChanged(pkg)
+        if (container.isHydrated) {
+            container.sessionEngine.onForegroundAppChanged(pkg)
+        } else {
+            // Cold-process race guard: finish hydrating rules from Room before evaluating
+            container.scope.launch {
+                container.awaitInitialHydration()
+                if (lastHandledPackage == pkg) {
+                    container.sessionEngine.onForegroundAppChanged(pkg)
+                }
+            }
+        }
     }
 
     override fun onInterrupt() {
@@ -80,7 +94,34 @@ class CadenceAccessibilityService : AccessibilityService() {
             packageName = targetPackage,
             status = status
         )
-        startActivity(intent)
+        // Android 14+ BAL-compliant background activity launch using AccessibilityService privilege
+        // without requiring the SYSTEM_ALERT_WINDOW overlay permission.
+        val launched = runCatching {
+            val pi = PendingIntent.getActivity(
+                this,
+                BLOCK_PI_REQ_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val opts = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    )
+                    .toBundle()
+                pi.send(this, 0, null, null, null, null, opts)
+            } else {
+                pi.send()
+            }
+            true
+        }.getOrDefault(false)
+
+        if (!launched) {
+            runCatching { startActivity(intent) }.onFailure {
+                // Ultimate fallback: drop user cleanly to Home if OEM blocks activity start
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+        }
     }
 
     fun goHome() {
@@ -118,6 +159,8 @@ class CadenceAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val BLOCK_PI_REQ_CODE = 7101
+
         @Volatile
         private var instanceRef: WeakReference<CadenceAccessibilityService>? = null
 

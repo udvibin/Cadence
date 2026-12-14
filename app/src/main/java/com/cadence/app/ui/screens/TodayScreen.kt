@@ -1,6 +1,5 @@
 package com.cadence.app.ui.screens
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,8 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,6 +96,7 @@ fun TodayScreen(
 ) {
     val settings by viewModel.settings.collectAsState()
     val rules by viewModel.rules.collectAsState()
+    val profiles by viewModel.profiles.collectAsState()
     val todaySummary by viewModel.todaySummary.collectAsState()
     val health by viewModel.permissionHealth.collectAsState()
     val revision by viewModel.engineRevision.collectAsState()
@@ -140,36 +139,16 @@ fun TodayScreen(
         list
     }
 
-    val dateLabel = remember {
+    val dateLabel = remember(todaySummary?.dateKey) {
         LocalDate.now().format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
     }
     val borderCol = CadenceColors.cardBorder()
-    val aurora1 = CadenceColors.auroraPrimary()
-    val aurora2 = CadenceColors.auroraSecondary()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Subtle top ambient aurora glow
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(aurora1, Color.Transparent),
-                    center = Offset(size.width * 0.18f, size.height * 0.12f),
-                    radius = size.width * 0.85f
-                )
-            )
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(aurora2, Color.Transparent),
-                    center = Offset(size.width * 0.85f, size.height * 0.22f),
-                    radius = size.width * 0.72f
-                )
-            )
-        }
-
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -272,20 +251,30 @@ fun TodayScreen(
                 }
             }
 
-            // Interactive Clickable Donut Ring
+            // Interactive Clickable Donut Ring (grouped cleanly: Top 3–4 + Other)
             item {
                 val totalToday = todaySummary?.totalForegroundSec ?: 0
                 val appStats = todaySummary?.appStats.orEmpty()
-                val ringSegments = remember(appStats) {
-                    val top = appStats.take(5).map {
-                        RingSegment(
-                            packageName = it.packageName,
-                            label = it.label,
-                            seconds = it.totalForegroundSec
-                        )
+                val ringSegments = remember(appStats, totalToday) {
+                    if (appStats.size <= 4) {
+                        appStats.map {
+                            RingSegment(
+                                packageName = it.packageName,
+                                label = it.label,
+                                seconds = it.totalForegroundSec
+                            )
+                        }
+                    } else {
+                        val top = appStats.take(3).map {
+                            RingSegment(
+                                packageName = it.packageName,
+                                label = it.label,
+                                seconds = it.totalForegroundSec
+                            )
+                        }
+                        val restSec = appStats.drop(3).sumOf { it.totalForegroundSec }
+                        if (restSec > 0) top + RingSegment(null, "Other", restSec) else top
                     }
-                    val restSec = appStats.drop(5).sumOf { it.totalForegroundSec }
-                    if (restSec > 0) top + RingSegment(null, "Other", restSec) else top
                 }
                 val subtitle = if (health.usageAccessGranted) {
                     "Today · ${appStats.size} app${if (appStats.size == 1) "" else "s"}"
@@ -303,10 +292,17 @@ fun TodayScreen(
 
             // Isolated Lock Now Bar (1-second countdown never recomposes the rest of Home)
             item {
-                val managedCount = if (settings.lockNowCustomPackages.isNotEmpty()) {
-                    settings.lockNowCustomPackages.size
-                } else {
-                    rules.count { it.isEnabled }
+                val managedCount = remember(settings.lockNowCustomPackages, rules, profiles) {
+                    if (settings.lockNowCustomPackages.isNotEmpty()) {
+                        settings.lockNowCustomPackages.size
+                    } else {
+                        val pkgs = HashSet<String>()
+                        rules.filter { it.isEnabled }.forEach { pkgs.add(it.packageName) }
+                        profiles.filter { it.profile.isEnabled }.forEach { p ->
+                            p.apps.forEach { pkgs.add(it.packageName) }
+                        }
+                        pkgs.size
+                    }
                 }
                 LockNowBar(
                     lockNowEnabled = settings.lockNowActive,
@@ -344,10 +340,12 @@ fun TodayScreen(
                         }
                     } else {
                         homeAppRows.forEachIndexed { idx, row ->
-                            HomeAppRow(
-                                row = row,
-                                onClick = { onEditApp(row.packageName) }
-                            )
+                            key(row.packageName) {
+                                HomeAppRow(
+                                    row = row,
+                                    onClick = { onEditApp(row.packageName) }
+                                )
+                            }
                             if (idx < homeAppRows.lastIndex) {
                                 HorizontalDivider(
                                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -408,11 +406,7 @@ private fun LockNowBar(
     val lockRemSec = lockNowUntilEpochMs?.let {
         ((it - nowMs) / 1000L).toInt().coerceAtLeast(0)
     }
-    val bgBrush = if (lockNowActive) {
-        Brush.linearGradient(listOf(CadenceColors.Indigo, CadenceColors.Violet))
-    } else {
-        Brush.linearGradient(listOf(CadenceColors.Obsidian, CadenceColors.ObsidianSurface))
-    }
+    val bgColor = if (lockNowActive) CadenceColors.lockNowActiveBg() else CadenceColors.Obsidian
     val canTap = managedCount > 0 || lockNowActive
     val shape = RoundedCornerShape(20.dp)
 
@@ -420,8 +414,8 @@ private fun LockNowBar(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(bgBrush)
-            .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
+            .background(bgColor)
+            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

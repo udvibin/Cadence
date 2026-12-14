@@ -54,17 +54,38 @@ object CadenceColors {
     val CyanSoft = Color(0xFFE6F7FA)
     val CyanSoftDark = Color(0xFF083344)
 
-    val Obsidian = Color(0xFF141824)
-    val ObsidianSurface = Color(0xFF1E2538)
+    val Obsidian = Color(0xFF161922)
+    val ObsidianSurface = Color(0xFF1E2332)
+    val LockNowActive = Color(0xFF2D2A8A)
+    val LockNowActiveDark = Color(0xFF34319E)
 
     val CardBorderLight = Color(0xFFDDD7CB)
     val CardBorderDark = Color(0xFF232A3C)
 
-    val ChartPalette = listOf(Indigo, Cyan, Amber, Coral, Mint, Violet)
-    val ChartPaletteDark = listOf(IndigoDark, CyanDark, AmberDark, CoralDark, MintDark, Color(0xFFA78BFA))
+    // Refined editorial 4-tone palette + muted neutral for "Other"
+    val ChartPalette = listOf(
+        Color(0xFF3A36B3), // Deep Editorial Indigo
+        Color(0xFF1B7F73), // Deep Mineral Teal
+        Color(0xFFC4732A), // Warm Terracotta Ochre
+        Color(0xFFB84562)  // Dusty Crimson Rose
+    )
+    val ChartPaletteDark = listOf(
+        Color(0xFF7B82F4), // Soft Periwinkle
+        Color(0xFF3EB2A2), // Calm Seafoam
+        Color(0xFFDC9650), // Warm Sand Amber
+        Color(0xFFDC6B86)  // Soft Rose
+    )
+    val ChartOtherLight = Color(0xFFA09A8E)
+    val ChartOtherDark = Color(0xFF565E72)
 
     @Composable
     fun chartPalette(): List<Color> = if (LocalCadenceDarkTheme.current) ChartPaletteDark else ChartPalette
+
+    @Composable
+    fun chartOtherColor(): Color = if (LocalCadenceDarkTheme.current) ChartOtherDark else ChartOtherLight
+
+    @Composable
+    fun lockNowActiveBg(): Color = if (LocalCadenceDarkTheme.current) LockNowActiveDark else LockNowActive
 
     @Composable
     fun cardBorder(): Color = if (LocalCadenceDarkTheme.current) CardBorderDark else CardBorderLight

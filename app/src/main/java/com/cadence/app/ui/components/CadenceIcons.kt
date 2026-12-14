@@ -217,40 +217,6 @@ object CadenceIcons {
         }
     }
 
-    val Layers: ImageVector by lazy {
-        icon("Layers") {
-            moveTo(11.99f, 18.54f); lineToRelative(-7.37f, -5.73f); lineTo(3f, 14.07f); lineToRelative(9f, 7f)
-            lineToRelative(9f, -7f); lineToRelative(-1.63f, -1.27f); close()
-            moveTo(12f, 16f); lineToRelative(7.36f, -5.73f); lineTo(21f, 9f); lineToRelative(-9f, -7f)
-            lineToRelative(-9f, 7f); lineToRelative(1.63f, 1.27f); close()
-        }
-    }
-
-    val BatterySaver: ImageVector by lazy {
-        icon("BatterySaver") {
-            moveTo(16f, 4f); horizontalLineToRelative(-2f); verticalLineTo(2f); horizontalLineToRelative(-4f)
-            verticalLineToRelative(2f); horizontalLineTo(8f); curveTo(7.45f, 4f, 7f, 4.45f, 7f, 5f)
-            verticalLineToRelative(16f); curveToRelative(0f, 0.55f, 0.45f, 1f, 1f, 1f); horizontalLineToRelative(8f)
-            curveToRelative(0.55f, 0f, 1f, -0.45f, 1f, -1f); verticalLineTo(5f); curveToRelative(0f, -0.55f, -0.45f, -1f, -1f, -1f); close()
-            moveTo(15f, 14f); horizontalLineToRelative(-2f); verticalLineToRelative(2f); horizontalLineToRelative(-2f)
-            verticalLineToRelative(-2f); horizontalLineTo(9f); verticalLineToRelative(-2f); horizontalLineToRelative(2f)
-            verticalLineToRelative(-2f); horizontalLineToRelative(2f); verticalLineToRelative(2f); horizontalLineToRelative(2f); close()
-        }
-    }
-
-    val Alarm: ImageVector by lazy {
-        icon("Alarm") {
-            moveTo(22f, 5.72f); lineToRelative(-4.6f, -3.86f); lineToRelative(-1.29f, 1.53f); lineToRelative(4.6f, 3.86f); close()
-            moveTo(7.88f, 3.39f); lineTo(6.6f, 1.86f); lineTo(2f, 5.71f); lineToRelative(1.29f, 1.53f); close()
-            moveTo(12.5f, 8f); horizontalLineTo(11f); verticalLineToRelative(6f); lineToRelative(4.75f, 2.85f)
-            lineToRelative(0.75f, -1.23f); lineToRelative(-4f, -2.37f); close()
-            moveTo(12f, 4f); curveToRelative(-4.97f, 0f, -9f, 4.03f, -9f, 9f); reflectiveCurveToRelative(4.02f, 9f, 9f, 9f)
-            reflectiveCurveToRelative(9f, -4.03f, 9f, -9f); reflectiveCurveToRelative(-4.03f, -9f, -9f, -9f); close()
-            moveTo(12f, 20f); curveToRelative(-3.87f, 0f, -7f, -3.13f, -7f, -7f); reflectiveCurveToRelative(3.13f, -7f, 7f, -7f)
-            reflectiveCurveToRelative(7f, 3.13f, 7f, 7f); reflectiveCurveToRelative(-3.13f, 7f, -7f, 7f); close()
-        }
-    }
-
     val NotificationsActive: ImageVector by lazy {
         icon("NotificationsActive") {
             moveTo(12f, 22f); curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f); horizontalLineToRelative(-4f)

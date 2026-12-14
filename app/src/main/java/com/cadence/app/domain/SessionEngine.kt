@@ -133,6 +133,17 @@ class SessionEngine(
     }
 
     @Synchronized
+    fun clearRuntimeState(packageName: String) {
+        if (activePackage == packageName) {
+            stopActiveSessionLocked(commitElapsed = false, recordGraceStart = false)
+        }
+        runtimeByPkg.remove(packageName)
+        lastBackgroundElapsedByPkg.remove(packageName)
+        callback.onClearReminder(packageName)
+        callback.onStateChanged()
+    }
+
+    @Synchronized
     fun updateRules(rules: List<AppRuleEntity>) {
         rulesByPkg = rules.associateBy { it.packageName }
         activePackage?.let { pkg ->

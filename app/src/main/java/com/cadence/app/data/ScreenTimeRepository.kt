@@ -36,7 +36,11 @@ class ScreenTimeRepository(
         "android",
         "com.android.settings.intelligence",
         "com.google.android.permissioncontroller",
-        "com.android.permissioncontroller"
+        "com.android.permissioncontroller",
+        "com.google.android.packageinstaller",
+        "com.android.packageinstaller",
+        "com.google.android.ext.services",
+        "com.android.companiondevicemanager"
     )
 
     fun currentDateKey(
@@ -72,10 +76,12 @@ class ScreenTimeRepository(
         val startMs = startOfLogicalDayEpochMs(logicalToday, dailyResetMinute, zone)
         val dateKey = logicalToday.format(DateTimeFormatter.ISO_LOCAL_DATE)
 
+        val launchablePkgs = installedApps.getLaunchablePackageSet()
         val stats = queryRangeForegroundStats(
             startMs = startMs,
             endMs = nowEpochMs,
-            excludedPackages = buildExclusionSet(excludedPackages)
+            excludedPackages = buildExclusionSet(excludedPackages),
+            allowedPackages = launchablePkgs
         )
         val totalSec = stats.sumOf { it.totalForegroundSec }
         DailyScreenTimeSummary(
@@ -96,6 +102,7 @@ class ScreenTimeRepository(
             .minusMinutes(dailyResetMinute.toLong())
             .toLocalDate()
         val exclusions = buildExclusionSet(excludedPackages)
+        val launchablePkgs = installedApps.getLaunchablePackageSet()
 
         // Single 14-day UsageEvents IPC pass partitioned into 8 contiguous buckets:
         // bucket 0 = previous 7 days, buckets 1..7 = each of the 7 current logical days.
@@ -160,6 +167,7 @@ class ScreenTimeRepository(
 
                 val pkg = event.packageName ?: continue
                 if (pkg in exclusions) continue
+                if (launchablePkgs.isNotEmpty() && pkg !in launchablePkgs) continue
 
                 val isResume = type == UsageEvents.Event.MOVE_TO_FOREGROUND ||
                     (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && type == UsageEvents.Event.ACTIVITY_RESUMED)
@@ -278,7 +286,8 @@ class ScreenTimeRepository(
     private fun queryRangeForegroundStats(
         startMs: Long,
         endMs: Long,
-        excludedPackages: Set<String>
+        excludedPackages: Set<String>,
+        allowedPackages: Set<String>
     ): List<AppUsageStat> {
         val manager = usageStatsManager ?: return emptyList()
         if (endMs <= startMs) return emptyList()
@@ -340,7 +349,9 @@ class ScreenTimeRepository(
         return durationMsByPkg.entries
             .asSequence()
             .filter { (pkg, ms) ->
-                ms >= 1000L && pkg !in excludedPackages
+                ms >= 1000L &&
+                    pkg !in excludedPackages &&
+                    (allowedPackages.isEmpty() || pkg in allowedPackages)
             }
             .map { (pkg, ms) ->
                 AppUsageStat(
@@ -355,8 +366,9 @@ class ScreenTimeRepository(
     }
 
     private fun buildExclusionSet(userExcluded: Set<String>): Set<String> {
-        val result = HashSet<String>(defaultSystemExclusions.size + userExcluded.size + 2)
+        val result = HashSet<String>(defaultSystemExclusions.size + userExcluded.size + 4)
         result.addAll(defaultSystemExclusions)
+        result.add(context.packageName) // Exclude Cadence itself (matches Digital Wellbeing)
         result.addAll(userExcluded)
         installedApps.getDefaultLauncherPackage()?.let { result.add(it) }
         return result

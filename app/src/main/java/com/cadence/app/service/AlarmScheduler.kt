@@ -4,7 +4,6 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import com.cadence.app.util.PermissionChecker
 import java.time.DayOfWeek
 import java.time.LocalTime
 import java.time.ZonedDateTime
@@ -62,12 +61,10 @@ class AlarmScheduler(private val context: Context) {
     }
 
     private fun scheduleExactOrFallback(triggerAtEpochMs: Long, pi: PendingIntent) {
+        // Uses inexact-idle alarm: zero SCHEDULE_EXACT_ALARM permission required,
+        // while real-time app enforcement stays exact via AccessibilityService + Handler.
         runCatching {
-            if (PermissionChecker.canScheduleExactAlarms(context)) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtEpochMs, pi)
-            } else {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtEpochMs, pi)
-            }
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtEpochMs, pi)
         }
     }
 

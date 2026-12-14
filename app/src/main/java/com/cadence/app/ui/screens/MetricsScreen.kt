@@ -176,12 +176,24 @@ fun MetricsScreen(
             }
 
             // Digital Wellbeing-Style Vertical Bar Graph on subtle elevated card
-            if (dailyTotals.isNotEmpty()) {
+            if (weeklyReport == null) {
+                item {
+                    CadenceCard(cornerRadius = 20.dp) {
+                        Text(
+                            text = "Loading screen time…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 28.dp)
+                        )
+                    }
+                }
+            } else if (dailyTotals.isNotEmpty()) {
                 item {
                     CadenceCard(cornerRadius = 20.dp) {
                         DigitalWellbeingBarChart(
                             dailyTotals = dailyTotals,
                             selectedIndex = selectedDayIndex,
+                            dailyAverageSec = weeklyReport?.dailyAverageSec ?: 0,
                             onSelectDay = { idx ->
                                 selectedDayIndex = idx
                                 showWeeklyAggregate = false
@@ -201,67 +213,71 @@ fun MetricsScreen(
                 )
             }
 
-            if (displayedApps.isEmpty()) {
-                item {
-                    Text(
-                        text = "No recorded foreground usage for this period.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 16.dp)
-                    )
-                }
-            } else {
-                val maxSec = displayedApps.first().totalForegroundSec.coerceAtLeast(1)
-                itemsIndexed(displayedApps, key = { _, stat -> "${selectedDay?.dateKey}_${showWeeklyAggregate}_${stat.packageName}" }) { idx, stat ->
-                    val rule = rulesByPkg[stat.packageName]
-                    val barColor = palette[idx % palette.size]
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onEditApp(stat.packageName) }
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AppIconView(packageName = stat.packageName, size = 38.dp)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = stat.label,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = formatDurationShort(stat.totalForegroundSec),
-                                    style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            PacingPillBar(
-                                progress = (stat.totalForegroundSec.toFloat() / maxSec.toFloat()).coerceIn(0.03f, 1f),
-                                fillColor = barColor,
-                                height = 4.dp
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Icon(
-                            imageVector = if (rule?.isEnabled == true) CadenceIcons.HourglassFilled else CadenceIcons.HourglassEmpty,
-                            contentDescription = "Set timer",
-                            tint = if (rule?.isEnabled == true) CadenceColors.indigoAccent() else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(20.dp)
+            when {
+                weeklyReport == null -> Unit
+                displayedApps.isEmpty() -> {
+                    item {
+                        Text(
+                            text = "No recorded foreground usage for this period.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 16.dp)
                         )
                     }
-                    if (idx < displayedApps.lastIndex) {
-                        HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+                }
+                else -> {
+                    val maxSec = (displayedApps.firstOrNull()?.totalForegroundSec ?: 1).coerceAtLeast(1)
+                    itemsIndexed(displayedApps, key = { _, stat -> "${selectedDay?.dateKey}_${showWeeklyAggregate}_${stat.packageName}" }) { idx, stat ->
+                        val rule = rulesByPkg[stat.packageName]
+                        val barColor = palette[idx % palette.size]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onEditApp(stat.packageName) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AppIconView(packageName = stat.packageName, size = 38.dp)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = stat.label,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = formatDurationShort(stat.totalForegroundSec),
+                                        style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                PacingPillBar(
+                                    progress = (stat.totalForegroundSec.toFloat() / maxSec.toFloat()).coerceIn(0.03f, 1f),
+                                    fillColor = barColor,
+                                    height = 4.dp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Icon(
+                                imageVector = if (rule?.isEnabled == true) CadenceIcons.HourglassFilled else CadenceIcons.HourglassEmpty,
+                                contentDescription = "Set timer",
+                                tint = if (rule?.isEnabled == true) CadenceColors.indigoAccent() else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        if (idx < displayedApps.lastIndex) {
+                            HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+                        }
                     }
                 }
             }

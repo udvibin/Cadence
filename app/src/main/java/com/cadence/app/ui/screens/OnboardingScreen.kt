@@ -51,14 +51,7 @@ fun OnboardingScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { /* refreshed on resume */ }
 
-    val grantedCount = listOf(
-        health.usageAccessGranted,
-        health.accessibilityEnabled,
-        health.overlayGranted,
-        health.notificationsGranted,
-        health.batteryOptimizationIgnored
-    ).count { it }
-
+    val grantedCount = health.grantedCount
     val borderCol = CadenceColors.cardBorder()
 
     Surface(
@@ -89,9 +82,9 @@ fun OnboardingScreen(
                     }
                 }
                 Text(
-                    text = "$grantedCount of 5 ready",
+                    text = "$grantedCount of 3 ready",
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (health.allCoreGranted) CadenceColors.Mint else CadenceColors.indigoAccent()
+                    color = if (health.allGranted) CadenceColors.Mint else CadenceColors.indigoAccent()
                 )
             }
 
@@ -131,17 +124,6 @@ fun OnboardingScreen(
                 )
                 HorizontalDivider(color = borderCol.copy(alpha = 0.6f))
                 PermissionStatusRow(
-                    title = "Display Over Other Apps",
-                    subtitle = "Shows the full-screen lock smoothly when time runs out",
-                    granted = health.overlayGranted,
-                    icon = CadenceIcons.Layers,
-                    accentColor = CadenceColors.Violet,
-                    onAction = {
-                        runCatching { context.startActivity(PermissionChecker.overlayPermissionIntent(context)) }
-                    }
-                )
-                HorizontalDivider(color = borderCol.copy(alpha = 0.6f))
-                PermissionStatusRow(
                     title = "Notifications",
                     subtitle = "Pre-expiry nudges & Weekly Screen Time Summary",
                     granted = health.notificationsGranted,
@@ -151,18 +133,6 @@ fun OnboardingScreen(
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
-                    }
-                )
-                HorizontalDivider(color = borderCol.copy(alpha = 0.6f))
-                PermissionStatusRow(
-                    title = "Unrestricted Battery",
-                    subtitle = "Prevents Android from pausing scheduled locks",
-                    granted = health.batteryOptimizationIgnored,
-                    icon = CadenceIcons.BatterySaver,
-                    accentColor = CadenceColors.Mint,
-                    actionLabel = "Allow",
-                    onAction = {
-                        runCatching { context.startActivity(PermissionChecker.batteryOptimizationIntent(context)) }
                     }
                 )
             }
