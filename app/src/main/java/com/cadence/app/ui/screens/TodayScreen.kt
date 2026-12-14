@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
@@ -81,6 +82,7 @@ import com.cadence.app.ui.components.PacingPillBar
 import com.cadence.app.ui.components.RingSegment
 import com.cadence.app.ui.components.ScreenTimeDonutRing
 import com.cadence.app.ui.components.SectionEyebrow
+import com.cadence.app.ui.components.UltraFocusParticlesBackground
 import com.cadence.app.ui.theme.CadenceColors
 import com.cadence.app.ui.theme.TabularNumStyle
 import kotlinx.coroutines.delay
@@ -443,12 +445,12 @@ private fun FocusLockCard(
     }
 
     val bgColor by animateColorAsState(
-        targetValue = if (focusActive) Color(0xFF3B38C9) else CadenceColors.Obsidian,
+        targetValue = if (focusActive) Color(0xFF0E122B) else CadenceColors.Obsidian,
         animationSpec = tween(durationMillis = 280),
         label = "focusCardBg"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (focusActive) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
+        targetValue = if (focusActive) Color(0xFF818CF8).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.08f),
         animationSpec = tween(durationMillis = 280),
         label = "focusCardBorder"
     )
@@ -460,7 +462,7 @@ private fun FocusLockCard(
         if (blockedCount == 0) "Tap to configure" else "Lock $blockedCount app${if (blockedCount == 1) "" else "s"}"
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
@@ -468,77 +470,98 @@ private fun FocusLockCard(
             .border(1.dp, borderColor, shape)
             .clickable(onClick = onConfigureFocus)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 18.dp, end = 16.dp, top = 16.dp, bottom = if (progressFraction != null) 13.dp else 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = if (focusActive) Icons.Rounded.Lock else CadenceIcons.LockOpen,
-                contentDescription = null,
-                tint = if (focusActive) Color.White else CadenceColors.MintDark,
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (focusActive) "Focus active" else "Focus",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
-                )
-                val sub = when {
-                    focusActive && remSec == null -> "Until off · $scopeDesc"
-                    focusActive -> scopeDesc
-                    blockedCount == 0 && !allowlistMode -> "Tap to choose apps"
-                    else -> scopeDesc
-                }
-                Text(
-                    text = sub,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = if (focusActive) 0.85f else 0.70f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (focusActive && remSec != null) {
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = formatDurationClock(remSec),
-                    style = MaterialTheme.typography.titleMedium.merge(TabularNumStyle),
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Switch(
-                checked = focusActive,
-                onCheckedChange = { onToggle() },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color(0xFF3B38C9),
-                    checkedTrackColor = Color.White,
-                    uncheckedThumbColor = Color.White,
-                    uncheckedTrackColor = Color.White.copy(alpha = 0.22f),
-                    uncheckedBorderColor = Color.Transparent
-                )
-            )
+        // Codex Ultra Mode floating particles & glimmer cosmos when Focus is active
+        if (focusActive) {
+            UltraFocusParticlesBackground(modifier = Modifier.matchParentSize())
         }
 
-        // Ultra-minimal flush progress rail at the bottom edge when a timed Focus session is running
-        if (progressFraction != null) {
-            Box(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp)
-                    .background(Color.White.copy(alpha = 0.16f))
+                    .padding(start = 18.dp, end = 16.dp, top = 16.dp, bottom = if (progressFraction != null) 13.dp else 16.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                // Clean status indicator dot (no lock icon): glows cyan-indigo in Focus Ultra mode
+                Box(
+                    modifier = Modifier.size(18.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (focusActive) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF38BDF8).copy(alpha = 0.28f))
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(if (focusActive) Color(0xFF7DD3FC) else CadenceColors.MintDark)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (focusActive) "Focus active" else "Focus",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                    val sub = when {
+                        focusActive && remSec == null -> "Until off · $scopeDesc"
+                        focusActive -> scopeDesc
+                        blockedCount == 0 && !allowlistMode -> "Tap to choose apps"
+                        else -> scopeDesc
+                    }
+                    Text(
+                        text = sub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (focusActive) Color(0xFFC7D2FE) else Color.White.copy(alpha = 0.70f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (focusActive && remSec != null) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = formatDurationClock(remSec),
+                        style = MaterialTheme.typography.titleMedium.merge(TabularNumStyle),
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = focusActive,
+                    onCheckedChange = { onToggle() },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color(0xFF1A1648),
+                        checkedTrackColor = Color.White,
+                        uncheckedThumbColor = Color.White,
+                        uncheckedTrackColor = Color.White.copy(alpha = 0.22f),
+                        uncheckedBorderColor = Color.Transparent
+                    )
+                )
+            }
+
+            // Ultra-minimal flush progress rail at the bottom edge when a timed Focus session is running
+            if (progressFraction != null) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(progressFraction)
-                        .fillMaxHeight()
-                        .background(Color.White.copy(alpha = 0.85f))
-                )
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(Color.White.copy(alpha = 0.14f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progressFraction)
+                            .fillMaxHeight()
+                            .background(Color(0xFF7DD3FC))
+                    )
+                }
             }
         }
     }

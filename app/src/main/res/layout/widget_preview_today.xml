@@ -5,15 +5,16 @@
     android:background="@drawable/bg_widget_preview_card"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="16dp"
-    android:paddingTop="14dp"
+    android:paddingStart="20dp"
+    android:paddingTop="16dp"
     android:paddingEnd="16dp"
-    android:paddingBottom="14dp">
+    android:paddingBottom="16dp">
 
-    <!-- Left Column: Digital Wellbeing Screen Time + Explicit App Opens + Focus Button -->
+    <!-- Left Column: Exact Digital Wellbeing proportions + open count next to time -->
     <LinearLayout
-        android:layout_width="126dp"
+        android:layout_width="0dp"
         android:layout_height="match_parent"
+        android:layout_weight="1"
         android:orientation="vertical">
 
         <TextView
@@ -22,107 +23,45 @@
             android:maxLines="1"
             android:text="Screen time"
             android:textColor="@color/widget_preview_sub"
-            android:textSize="12sp" />
+            android:textSize="13sp" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:maxLines="1"
-            android:text="2h 14m"
+            android:text="4 h 38 m"
             android:textColor="@color/widget_preview_title"
-            android:textSize="27sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:maxLines="1"
-            android:text="18 app opens"
-            android:textColor="@color/widget_preview_sub"
-            android:textSize="12sp" />
+            android:textSize="29sp"
+            android:textStyle="normal" />
 
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1" />
 
+        <!-- Top 3 Apps with vertical bars + opens next to time -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_widget_preview_btn"
-            android:gravity="center"
+            android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="12dp"
-            android:paddingTop="9dp"
-            android:paddingEnd="12dp"
-            android:paddingBottom="9dp">
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp">
 
-            <ImageView
-                android:layout_width="14dp"
+            <FrameLayout
+                android:layout_width="3dp"
                 android:layout_height="14dp"
-                android:contentDescription="@null"
-                android:src="@drawable/ic_cadence_lock" />
+                android:background="@drawable/bg_widget_bar_1" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="7dp"
                 android:maxLines="1"
-                android:text="Focus"
-                android:textColor="@color/widget_preview_btn_fg"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-    </LinearLayout>
-
-    <!-- Right Column: Top 3 Apps with Digital Wellbeing Color Bars + Open Counts -->
-    <LinearLayout
-        android:layout_width="0dp"
-        android:layout_height="match_parent"
-        android:layout_marginStart="14dp"
-        android:layout_weight="1"
-        android:gravity="center_vertical"
-        android:orientation="vertical">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingTop="4dp"
-            android:paddingBottom="4dp">
-
-            <FrameLayout
-                android:layout_width="3dp"
-                android:layout_height="26dp"
-                android:background="@drawable/bg_widget_bar_1" />
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:maxLines="1"
-                    android:text="Instagram"
-                    android:textColor="@color/widget_preview_title"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:maxLines="1"
-                    android:text="42m · 9 opens"
-                    android:textColor="@color/widget_preview_sub"
-                    android:textSize="11sp" />
-            </LinearLayout>
+                android:text="X  2h 58m · 14×"
+                android:textColor="@color/widget_preview_title"
+                android:textSize="13sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -130,38 +69,22 @@
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingTop="4dp"
-            android:paddingBottom="4dp">
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp">
 
             <FrameLayout
                 android:layout_width="3dp"
-                android:layout_height="26dp"
+                android:layout_height="14dp"
                 android:background="@drawable/bg_widget_bar_2" />
 
-            <LinearLayout
-                android:layout_width="0dp"
+            <TextView
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:maxLines="1"
-                    android:text="YouTube"
-                    android:textColor="@color/widget_preview_title"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:maxLines="1"
-                    android:text="38m · 4 opens"
-                    android:textColor="@color/widget_preview_sub"
-                    android:textSize="11sp" />
-            </LinearLayout>
+                android:layout_marginStart="7dp"
+                android:maxLines="1"
+                android:text="Instagram  30m · 9×"
+                android:textColor="@color/widget_preview_title"
+                android:textSize="13sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -169,38 +92,48 @@
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingTop="4dp"
-            android:paddingBottom="4dp">
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp">
 
             <FrameLayout
                 android:layout_width="3dp"
-                android:layout_height="26dp"
+                android:layout_height="14dp"
                 android:background="@drawable/bg_widget_bar_3" />
 
-            <LinearLayout
-                android:layout_width="0dp"
+            <TextView
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:maxLines="1"
-                    android:text="Spotify"
-                    android:textColor="@color/widget_preview_title"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:maxLines="1"
-                    android:text="26m · 5 opens"
-                    android:textColor="@color/widget_preview_sub"
-                    android:textSize="11sp" />
-            </LinearLayout>
+                android:layout_marginStart="7dp"
+                android:maxLines="1"
+                android:text="Spotify  28m · 5×"
+                android:textColor="@color/widget_preview_title"
+                android:textSize="13sp" />
         </LinearLayout>
     </LinearLayout>
+
+    <!-- Right Column: Segmented Donut Ring with centered Focus button (no lock icon) -->
+    <FrameLayout
+        android:layout_width="126dp"
+        android:layout_height="match_parent"
+        android:layout_marginStart="10dp">
+
+        <ImageView
+            android:layout_width="116dp"
+            android:layout_height="116dp"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_widget_preview_donut" />
+
+        <TextView
+            android:layout_width="64dp"
+            android:layout_height="64dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_widget_focus_circle"
+            android:gravity="center"
+            android:maxLines="1"
+            android:text="Focus"
+            android:textColor="@color/widget_preview_title"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </FrameLayout>
 </LinearLayout>

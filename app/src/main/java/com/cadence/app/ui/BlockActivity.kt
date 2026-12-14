@@ -71,6 +71,7 @@ import com.cadence.app.service.CadenceAccessibilityService
 import com.cadence.app.ui.components.AppIconView
 import com.cadence.app.ui.components.CadenceCard
 import com.cadence.app.ui.components.CadenceIcons
+import com.cadence.app.ui.components.UltraFocusParticlesBackground
 import com.cadence.app.ui.theme.CadenceColors
 import com.cadence.app.ui.theme.CadenceTheme
 import com.cadence.app.ui.theme.TabularNumStyle
@@ -463,29 +464,36 @@ private fun BlockScreen(
 
     val remainingSec = unlockAtEpochMs?.let { ((it - nowMs) / 1000L).toInt().coerceAtLeast(0) }
 
+    val isFocusBlock = reason == LockReason.LOCK_NOW
     val (accent, badgeIcon) = when (reason) {
-        LockReason.LOCK_NOW -> CadenceColors.Indigo to Icons.Rounded.Lock
+        LockReason.LOCK_NOW -> Color(0xFF7DD3FC) to Icons.Rounded.Lock
         LockReason.SCHEDULE -> CadenceColors.Violet to CadenceIcons.Schedule
         LockReason.COOLDOWN -> CadenceColors.Amber to CadenceIcons.HourglassFilled
         LockReason.DAILY_LIMIT -> CadenceColors.Coral to CadenceIcons.HourglassFilled
     }
+    val primaryTextColor = if (isFocusBlock) Color.White else MaterialTheme.colorScheme.onSurface
+    val secondaryTextColor = if (isFocusBlock) Color(0xFFC7D2FE) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
+        color = if (isFocusBlock) Color(0xFF0A0D1D) else MaterialTheme.colorScheme.background
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            accent.copy(alpha = 0.08f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width / 2f, size.height * 0.28f),
-                        radius = size.width * 0.72f
+            if (isFocusBlock) {
+                UltraFocusParticlesBackground(modifier = Modifier.fillMaxSize())
+            } else {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.08f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width / 2f, size.height * 0.28f),
+                            radius = size.width * 0.72f
+                        )
                     )
-                )
+                }
             }
 
             Column(
@@ -496,9 +504,9 @@ private fun BlockScreen(
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "CADENCE",
+                    text = if (isFocusBlock) "FOCUS MODE" else "CADENCE",
                     style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 2.2.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = secondaryTextColor
                 )
 
                 Column(
@@ -511,21 +519,23 @@ private fun BlockScreen(
                             size = 70.dp,
                             modifier = Modifier.align(Alignment.Center)
                         )
-                        Surface(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .align(Alignment.BottomEnd),
-                            shape = CircleShape,
-                            color = accent,
-                            border = BorderStroke(2.dp, MaterialTheme.colorScheme.background)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = badgeIcon,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(13.dp)
-                                )
+                        if (!isFocusBlock) {
+                            Surface(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .align(Alignment.BottomEnd),
+                                shape = CircleShape,
+                                color = accent,
+                                border = BorderStroke(2.dp, MaterialTheme.colorScheme.background)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = badgeIcon,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -533,6 +543,7 @@ private fun BlockScreen(
                     Text(
                         text = appLabel,
                         style = MaterialTheme.typography.headlineMedium,
+                        color = primaryTextColor,
                         textAlign = TextAlign.Center
                     )
 
@@ -552,32 +563,60 @@ private fun BlockScreen(
                         Text(
                             text = detail,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = secondaryTextColor,
                             textAlign = TextAlign.Center
                         )
                     }
 
                     if (remainingSec != null) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        CadenceCard(cornerRadius = 22.dp) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 36.dp, vertical = 20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                        if (isFocusBlock) {
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = Color.White.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
                             ) {
-                                Text(
-                                    text = "UNLOCKS IN",
-                                    style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = formatDurationClock(remainingSec),
-                                    style = MaterialTheme.typography.displaySmall.copy(
-                                        fontSize = 44.sp,
-                                        lineHeight = 50.sp
-                                    ).merge(TabularNumStyle),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 36.dp, vertical = 20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "UNLOCKS IN",
+                                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
+                                        color = secondaryTextColor
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = formatDurationClock(remainingSec),
+                                        style = MaterialTheme.typography.displaySmall.copy(
+                                            fontSize = 44.sp,
+                                            lineHeight = 50.sp
+                                        ).merge(TabularNumStyle),
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        } else {
+                            CadenceCard(cornerRadius = 22.dp) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 36.dp, vertical = 20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "UNLOCKS IN",
+                                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = formatDurationClock(remainingSec),
+                                        style = MaterialTheme.typography.displaySmall.copy(
+                                            fontSize = 44.sp,
+                                            lineHeight = 50.sp
+                                        ).merge(TabularNumStyle),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
                         }
                     }
@@ -585,7 +624,7 @@ private fun BlockScreen(
                     Text(
                         text = "Used ${formatDurationShort(usedTodaySec)} today · $blocksCompleted block${if (blocksCompleted == 1) "" else "s"}",
                         style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = secondaryTextColor
                     )
                 }
 

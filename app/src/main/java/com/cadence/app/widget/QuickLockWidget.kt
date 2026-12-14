@@ -16,6 +16,8 @@ import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
+import androidx.glance.Image
+import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.clickable
@@ -32,12 +34,14 @@ import androidx.glance.color.ColorProvider
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
+import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
+import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
@@ -134,19 +138,19 @@ private fun QuickLockContent(
     }
 
     val bgColor = if (isLocked) {
-        ColorProvider(day = Color(0xFF3B38C9), night = Color(0xFF433FD8))
+        ColorProvider(day = Color(0xFF0E122B), night = Color(0xFF0E122B))
     } else {
-        ColorProvider(day = Color(0xFFFAF8F3), night = Color(0xFF141824))
+        ColorProvider(day = Color(0xFFECF0F5), night = Color(0xFF161B26))
     }
     val titleFg = if (isLocked) {
         ColorProvider(day = Color.White, night = Color.White)
     } else {
-        ColorProvider(day = Color(0xFF16181D), night = Color(0xFFF5F4F0))
+        ColorProvider(day = Color(0xFF14171F), night = Color(0xFFF5F6FA))
     }
     val subFg = if (isLocked) {
-        ColorProvider(day = Color(0xFFDADDFD), night = Color(0xFFDADDFD))
+        ColorProvider(day = Color(0xFFC7D2FE), night = Color(0xFFC7D2FE))
     } else {
-        ColorProvider(day = Color(0xFF61646F), night = Color(0xFF949AB0))
+        ColorProvider(day = Color(0xFF525B6B), night = Color(0xFF9AA3B5))
     }
     val actionBg = if (isLocked) {
         ColorProvider(day = Color.White, night = Color.White)
@@ -154,10 +158,11 @@ private fun QuickLockContent(
         ColorProvider(day = Color(0xFF161922), night = Color(0xFF433FD8))
     }
     val actionFg = if (isLocked) {
-        ColorProvider(day = Color(0xFF3B38C9), night = Color(0xFF3B38C9))
+        ColorProvider(day = Color(0xFF25228B), night = Color(0xFF25228B))
     } else {
         ColorProvider(day = Color.White, night = Color.White)
     }
+    val activeDotColor = ColorProvider(day = Color(0xFF38BDF8), night = Color(0xFF38BDF8))
 
     val scopeText = if (allowlistMode) {
         if (allowedCount == 0) "Deep Focus" else "Allow $allowedCount app${if (allowedCount == 1) "" else "s"}"
@@ -172,153 +177,189 @@ private fun QuickLockContent(
         else -> scopeText
     }
 
-    Column(
+    Box(
         modifier = GlanceModifier
             .fillMaxSize()
             .cornerRadius(22.dp)
             .background(bgColor)
             .clickable(actionStartActivity(openAppIntent))
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        if (isTall) {
-            Text(
-                text = if (isLocked) "FOCUS ACTIVE" else "CADENCE",
-                style = TextStyle(
-                    color = subFg,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                ),
-                maxLines = 1
+        if (isLocked) {
+            Image(
+                provider = ImageProvider(WidgetGraphics.getUltraFocusBackground()),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = GlanceModifier.fillMaxSize()
             )
-            Spacer(modifier = GlanceModifier.height(4.dp))
-            Text(
-                text = when {
-                    isLocked && remainingSec != null -> "${formatDurationShort(remainingSec)} left"
-                    isLocked -> "Focus on"
-                    else -> "Focus"
-                },
-                style = TextStyle(
-                    color = titleFg,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold
-                ),
-                maxLines = 1
-            )
-            Text(
-                text = if (!allowlistMode && blockedCount == 0) "Tap to configure in Cadence" else scopeText,
-                style = TextStyle(color = subFg, fontSize = 13.sp),
-                maxLines = 1
-            )
+        }
 
-            Spacer(modifier = GlanceModifier.defaultWeight())
-
-            Box(
-                modifier = GlanceModifier
-                    .fillMaxWidth()
-                    .cornerRadius(14.dp)
-                    .background(actionBg)
-                    .clickable(actionRunCallback<ToggleLockNowAction>())
-                    .padding(vertical = 11.dp),
-                contentAlignment = Alignment.Center
-            ) {
+        Column(
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isTall) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isLocked) {
+                        Box(
+                            modifier = GlanceModifier
+                                .size(7.dp)
+                                .cornerRadius(50.dp)
+                                .background(activeDotColor)
+                        ) {}
+                        Spacer(modifier = GlanceModifier.width(6.dp))
+                    }
+                    Text(
+                        text = if (isLocked) "FOCUS ACTIVE" else "CADENCE",
+                        style = TextStyle(
+                            color = subFg,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1
+                    )
+                }
+                Spacer(modifier = GlanceModifier.height(4.dp))
                 Text(
-                    text = if (isLocked) "End Focus" else "Start Focus",
+                    text = when {
+                        isLocked && remainingSec != null -> "${formatDurationShort(remainingSec)} left"
+                        isLocked -> "Focus on"
+                        else -> "Focus"
+                    },
                     style = TextStyle(
-                        color = actionFg,
-                        fontSize = 15.sp,
+                        color = titleFg,
+                        fontSize = 26.sp,
                         fontWeight = FontWeight.Bold
                     ),
                     maxLines = 1
                 )
-            }
-        } else if (isWide) {
-            Row(
-                modifier = GlanceModifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = GlanceModifier.defaultWeight()) {
-                    Text(
-                        text = if (isLocked) "Focus active" else "Focus",
-                        style = TextStyle(
-                            color = titleFg,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        maxLines = 1
-                    )
-                    Spacer(modifier = GlanceModifier.height(2.dp))
-                    Text(
-                        text = subtitle,
-                        style = TextStyle(color = subFg, fontSize = 13.sp),
-                        maxLines = 1
-                    )
-                }
+                Text(
+                    text = if (!allowlistMode && blockedCount == 0) "Tap to configure in Cadence" else scopeText,
+                    style = TextStyle(color = subFg, fontSize = 13.sp),
+                    maxLines = 1
+                )
 
-                Spacer(modifier = GlanceModifier.width(12.dp))
+                Spacer(modifier = GlanceModifier.defaultWeight())
 
                 Box(
                     modifier = GlanceModifier
+                        .fillMaxWidth()
                         .cornerRadius(14.dp)
                         .background(actionBg)
                         .clickable(actionRunCallback<ToggleLockNowAction>())
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                        .padding(vertical = 11.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (isLocked) "End" else "Start",
+                        text = if (isLocked) "End Focus" else "Start Focus",
                         style = TextStyle(
                             color = actionFg,
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         ),
                         maxLines = 1
                     )
                 }
-            }
-        } else {
-            Row(
-                modifier = GlanceModifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = GlanceModifier.defaultWeight()) {
-                    Text(
-                        text = "Focus",
-                        style = TextStyle(
-                            color = titleFg,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        maxLines = 1
-                    )
-                    Text(
-                        text = when {
-                            isLocked && remainingSec != null -> formatDurationShort(remainingSec)
-                            isLocked -> "On"
-                            else -> "Off"
-                        },
-                        style = TextStyle(color = subFg, fontSize = 12.sp),
-                        maxLines = 1
-                    )
-                }
-                Spacer(modifier = GlanceModifier.width(8.dp))
-                Box(
-                    modifier = GlanceModifier
-                        .cornerRadius(12.dp)
-                        .background(actionBg)
-                        .clickable(actionRunCallback<ToggleLockNowAction>())
-                        .padding(horizontal = 13.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center
+            } else if (isWide) {
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (isLocked) "End" else "On",
-                        style = TextStyle(
-                            color = actionFg,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        maxLines = 1
-                    )
+                    Column(modifier = GlanceModifier.defaultWeight()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isLocked) {
+                                Box(
+                                    modifier = GlanceModifier
+                                        .size(7.dp)
+                                        .cornerRadius(50.dp)
+                                        .background(activeDotColor)
+                                ) {}
+                                Spacer(modifier = GlanceModifier.width(7.dp))
+                            }
+                            Text(
+                                text = if (isLocked) "Focus active" else "Focus",
+                                style = TextStyle(
+                                    color = titleFg,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                        Spacer(modifier = GlanceModifier.height(2.dp))
+                        Text(
+                            text = subtitle,
+                            style = TextStyle(color = subFg, fontSize = 13.sp),
+                            maxLines = 1
+                        )
+                    }
+
+                    Spacer(modifier = GlanceModifier.width(12.dp))
+
+                    Box(
+                        modifier = GlanceModifier
+                            .cornerRadius(14.dp)
+                            .background(actionBg)
+                            .clickable(actionRunCallback<ToggleLockNowAction>())
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isLocked) "End" else "Start",
+                            style = TextStyle(
+                                color = actionFg,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = GlanceModifier.defaultWeight()) {
+                        Text(
+                            text = "Focus",
+                            style = TextStyle(
+                                color = titleFg,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1
+                        )
+                        Text(
+                            text = when {
+                                isLocked && remainingSec != null -> formatDurationShort(remainingSec)
+                                isLocked -> "On"
+                                else -> "Off"
+                            },
+                            style = TextStyle(color = subFg, fontSize = 12.sp),
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(modifier = GlanceModifier.width(8.dp))
+                    Box(
+                        modifier = GlanceModifier
+                            .cornerRadius(12.dp)
+                            .background(actionBg)
+                            .clickable(actionRunCallback<ToggleLockNowAction>())
+                            .padding(horizontal = 13.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isLocked) "End" else "On",
+                            style = TextStyle(
+                                color = actionFg,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -335,5 +376,13 @@ class ToggleLockNowAction : ActionCallback {
             }
             runCatching { context.startActivity(intent) }
         }
+    }
+}
+
+class RefreshWidgetAction : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val app = context.applicationContext as? CadenceApp ?: return
+        app.container.bumpStateAndWidgets()
+        WidgetUpdater.updateAll(context)
     }
 }
