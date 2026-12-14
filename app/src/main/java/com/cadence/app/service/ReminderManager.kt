@@ -16,11 +16,13 @@ import com.cadence.app.domain.WeeklyScreenTimeReport
 import com.cadence.app.domain.formatDurationShort
 import com.cadence.app.ui.MainActivity
 import com.cadence.app.util.PermissionChecker
+import java.util.Collections
 
 class ReminderManager(private val context: Context) {
 
     private val notificationManager =
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val activeReminderIds = Collections.synchronizedSet(HashSet<Int>())
 
     fun ensureChannels() {
         val reminderChannel = NotificationChannel(
@@ -50,23 +52,17 @@ class ReminderManager(private val context: Context) {
         appLabel: String,
         remainingSec: Int,
         isDailyLimit: Boolean,
-        mode: ReminderMode,
+        @Suppress("UNUSED_PARAMETER") mode: ReminderMode,
         isFinalWarning: Boolean
     ) {
-        if (mode == ReminderMode.OFF) return
-
-        val shouldVibrate = mode == ReminderMode.NOTIFICATION_AND_HAPTIC || mode == ReminderMode.HAPTIC_ONLY
-        val shouldNotify = mode == ReminderMode.NOTIFICATION_AND_HAPTIC || mode == ReminderMode.NOTIFICATION_ONLY
-
-        if (shouldVibrate) {
-            if (isFinalWarning) {
-                vibrateDoublePulse()
-            } else {
-                vibrateGentlePulse()
-            }
+        // Always deliver both gentle haptics and a heads-up notification that clears on app close
+        if (isFinalWarning) {
+            vibrateDoublePulse()
+        } else {
+            vibrateGentlePulse()
         }
 
-        if (shouldNotify && PermissionChecker.hasNotificationPermission(context)) {
+        if (PermissionChecker.hasNotificationPermission(context)) {
             val scopeLabel = if (isDailyLimit) "daily limit" else "session block"
             val title = "$appLabel — ${formatDurationShort(remainingSec)} left"
             val body = "Wrapping up your $scopeLabel soon."
@@ -87,18 +83,32 @@ class ReminderManager(private val context: Context) {
                 .setContentText(body)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setOngoing(false)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(false)
-                .setTimeoutAfter((remainingSec + 2).coerceAtLeast(5) * 1000L)
+                .setTimeoutAfter((remainingSec + 1).coerceAtLeast(3) * 1000L)
                 .setContentIntent(pi)
                 .build()
 
-            notificationManager.notify(reminderNotifId(packageName), notification)
+            val notifId = reminderNotifId(packageName)
+            activeReminderIds.add(notifId)
+            notificationManager.notify(notifId, notification)
         }
     }
 
     fun clearReminder(packageName: String) {
-        notificationManager.cancel(reminderNotifId(packageName))
+        val notifId = reminderNotifId(packageName)
+        activeReminderIds.remove(notifId)
+        notificationManager.cancel(notifId)
+    }
+
+    fun clearAllReminders() {
+        val snapshot = synchronized(activeReminderIds) {
+            val copy = activeReminderIds.toList()
+            activeReminderIds.clear()
+            copy
+        }
+        snapshot.forEach { notificationManager.cancel(it) }
     }
 
     fun postWeeklySummaryNotification(report: WeeklyScreenTimeReport) {

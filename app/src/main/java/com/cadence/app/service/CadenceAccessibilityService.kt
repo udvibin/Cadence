@@ -41,7 +41,7 @@ class CadenceAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        if (pkg.isBlank() || pkg == packageName || pkg in ignoredPackages) return
+        if (pkg.isBlank() || pkg in ignoredPackages) return
 
         // Ignore transient non-activity dialogs/toasts from system overlays
         val className = event.className?.toString() ?: ""
@@ -52,6 +52,8 @@ class CadenceAccessibilityService : AccessibilityService() {
         if (pkg == lastHandledPackage) return
         lastHandledPackage = pkg
 
+        // Forward even when switching into Cadence itself so any active paced app
+        // pauses immediately and dismisses its pre-expiry reminder notification.
         val container = (application as? CadenceApp)?.container ?: return
         container.sessionEngine.onForegroundAppChanged(pkg)
     }
@@ -62,6 +64,10 @@ class CadenceAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         unregisterScreenReceiver()
+        (application as? CadenceApp)?.container?.let { container ->
+            container.sessionEngine.onScreenOff()
+            container.reminderManager.clearAllReminders()
+        }
         instanceRef = null
         super.onDestroy()
     }
@@ -89,7 +95,10 @@ class CadenceAccessibilityService : AccessibilityService() {
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF, Intent.ACTION_USER_BACKGROUND -> {
                         lastHandledPackage = null
-                        (application as? CadenceApp)?.container?.sessionEngine?.onScreenOff()
+                        (application as? CadenceApp)?.container?.let { container ->
+                            container.sessionEngine.onScreenOff()
+                            container.reminderManager.clearAllReminders()
+                        }
                     }
                 }
             }

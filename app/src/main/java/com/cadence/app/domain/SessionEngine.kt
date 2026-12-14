@@ -427,9 +427,8 @@ class SessionEngine(
             return
         }
 
-        // Check whether a pre-expiry reminder should fire BEFORE minRemSec
-        val reminderMode = ReminderMode.fromName(rule?.reminderMode)
-        val leadTimes = if (rule != null && reminderMode != ReminderMode.OFF) {
+        // Check whether a pre-expiry reminder should fire BEFORE minRemSec (always notification + haptics)
+        val leadTimes = if (rule != null) {
             parseLeadTimesCsv(rule.reminderLeadTimesCsv)
         } else {
             emptyList()
@@ -555,10 +554,9 @@ class SessionEngine(
             val blockRem = rule.sessionBlockSec?.let { (it - blockElapsed).coerceAtLeast(0) }
             val minRem = listOfNotNull(dailyRem, blockRem).minOrNull()
             val isDailyTighter = dailyRem != null && (blockRem == null || dailyRem <= blockRem)
-            val mode = ReminderMode.fromName(rule.reminderMode)
             val leadTimes = parseLeadTimesCsv(rule.reminderLeadTimesCsv)
 
-            if (minRem != null && mode != ReminderMode.OFF) {
+            if (minRem != null && leadTimes.isNotEmpty()) {
                 // Find any unfired lead time we've reached (within 1s tolerance)
                 val dueLead = leadTimes
                     .filter { it !in firedRemindersForCurrentSegment && minRem <= it + 1 }
@@ -570,7 +568,7 @@ class SessionEngine(
                         packageName = expectedPackage,
                         remainingSec = minRem.coerceAtLeast(1),
                         isDailyLimit = isDailyTighter,
-                        mode = mode,
+                        mode = ReminderMode.NOTIFICATION_AND_HAPTIC,
                         isFinalWarning = isFinal
                     )
                 }

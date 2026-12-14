@@ -1,7 +1,10 @@
 package com.cadence.app.ui.components
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +18,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -27,19 +33,32 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cadence.app.ui.theme.CadenceColors
 import com.cadence.app.ui.theme.TabularNumStyle
+import kotlinx.coroutines.launch
 
 enum class HapticPickerMode {
     HOURS_MINUTES,
@@ -50,7 +69,8 @@ enum class HapticPickerMode {
 
 /**
  * Tactile scroll-wheel column (Google Clock / Digital Wellbeing style)
- * that snaps cleanly to each item and fires CLOCK_TICK haptics on every step.
+ * that snaps cleanly to each item with CLOCK_TICK haptics, AND opens an
+ * inline numeric keypad when you tap the centered number to type directly.
  */
 @Composable
 fun HapticWheelColumn(
@@ -64,6 +84,8 @@ fun HapticWheelColumn(
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = safeInitial)
     val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     val centeredIndex by remember {
         derivedStateOf {
@@ -75,16 +97,51 @@ fun HapticWheelColumn(
     }
 
     var lastReportedIndex by remember { mutableIntStateOf(safeInitial) }
+    var isEditing by remember { mutableStateOf(false) }
+    var textValue by remember { mutableStateOf(TextFieldValue("")) }
 
-    LaunchedEffect(centeredIndex) {
-        if (centeredIndex != lastReportedIndex && values.isNotEmpty()) {
+    LaunchedEffect(centeredIndex, isEditing) {
+        if (!isEditing && centeredIndex != lastReportedIndex && values.isNotEmpty()) {
             lastReportedIndex = centeredIndex
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             onValueSelected(values[centeredIndex])
         }
     }
 
+    fun resolveNearestIndex(typed: Int): Int {
+        if (values.isEmpty()) return 0
+        val minVal = values.first()
+        val maxVal = values.last()
+        val clamped = typed.coerceIn(minVal, maxVal)
+        var bestIdx = 0
+        var bestDist = Int.MAX_VALUE
+        for (i in values.indices) {
+            val d = kotlin.math.abs(values[i] - clamped)
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = i
+                if (d == 0) break
+            }
+        }
+        return bestIdx
+    }
+
+    fun commitTypingAndExit(hideKeyboard: Boolean) {
+        val parsed = textValue.text.toIntOrNull()
+        if (parsed != null && values.isNotEmpty()) {
+            val idx = resolveNearestIndex(parsed)
+            lastReportedIndex = idx
+            onValueSelected(values[idx])
+            scope.launch { listState.scrollToItem(idx) }
+        }
+        isEditing = false
+        if (hideKeyboard) {
+            keyboardController?.hide()
+        }
+    }
+
     val itemHeight = 48.dp
+    val accent = CadenceColors.indigoAccent()
 
     Box(
         modifier = modifier
@@ -99,46 +156,131 @@ fun HapticWheelColumn(
                 .height(itemHeight),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            HorizontalDivider(color = CadenceColors.indigoAccent().copy(alpha = 0.45f), thickness = 1.5.dp)
-            HorizontalDivider(color = CadenceColors.indigoAccent().copy(alpha = 0.45f), thickness = 1.5.dp)
+            HorizontalDivider(
+                color = accent.copy(alpha = if (isEditing) 0.9f else 0.45f),
+                thickness = if (isEditing) 2.dp else 1.5.dp
+            )
+            HorizontalDivider(
+                color = accent.copy(alpha = if (isEditing) 0.9f else 0.45f),
+                thickness = if (isEditing) 2.dp else 1.5.dp
+            )
         }
 
-        LazyColumn(
-            state = listState,
-            flingBehavior = flingBehavior,
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            item { Spacer(modifier = Modifier.height(itemHeight)) }
-            itemsIndexed(values) { index, value ->
-                val isSelected = index == centeredIndex
-                Box(
-                    modifier = Modifier
-                        .height(itemHeight)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = formatLabel(value),
-                        style = (if (isSelected) {
-                            MaterialTheme.typography.headlineMedium.copy(fontSize = 28.sp)
-                        } else {
-                            MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp)
-                        }).merge(TabularNumStyle),
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.alpha(if (isSelected) 1f else 0.30f)
-                    )
-                }
+        if (isEditing) {
+            val focusRequester = remember { FocusRequester() }
+            var hadFocus by remember { mutableStateOf(false) }
+            val maxDigits = remember(values) {
+                (values.lastOrNull()?.toString()?.length ?: 2).coerceAtLeast(2)
             }
-            item { Spacer(modifier = Modifier.height(itemHeight)) }
+
+            LaunchedEffect(Unit) {
+                focusRequester.requestFocus()
+                keyboardController?.show()
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(itemHeight)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accent.copy(alpha = 0.08f)),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicTextField(
+                    value = textValue,
+                    onValueChange = { updated ->
+                        val digits = updated.text.filter { it.isDigit() }.take(maxDigits)
+                        val selStart = updated.selection.start.coerceIn(0, digits.length)
+                        val selEnd = updated.selection.end.coerceIn(0, digits.length)
+                        textValue = TextFieldValue(digits, TextRange(selStart, selEnd))
+                        digits.toIntOrNull()?.let { parsed ->
+                            if (values.isNotEmpty()) {
+                                val idx = resolveNearestIndex(parsed)
+                                onValueSelected(values[idx])
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    ).merge(TabularNumStyle),
+                    cursorBrush = SolidColor(accent),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { commitTypingAndExit(hideKeyboard = true) }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { state ->
+                            if (state.isFocused) {
+                                hadFocus = true
+                            } else if (hadFocus) {
+                                commitTypingAndExit(hideKeyboard = false)
+                            }
+                        }
+                )
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                flingBehavior = flingBehavior,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                item { Spacer(modifier = Modifier.height(itemHeight)) }
+                itemsIndexed(values) { index, value ->
+                    val isSelected = index == centeredIndex
+                    Box(
+                        modifier = Modifier
+                            .height(itemHeight)
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (isSelected) {
+                                    val raw = value.toString()
+                                    textValue = TextFieldValue(
+                                        text = raw,
+                                        selection = TextRange(0, raw.length)
+                                    )
+                                    isEditing = true
+                                } else {
+                                    scope.launch { listState.animateScrollToItem(index) }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = formatLabel(value),
+                            style = (if (isSelected) {
+                                MaterialTheme.typography.headlineMedium.copy(fontSize = 28.sp)
+                            } else {
+                                MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp)
+                            }).merge(TabularNumStyle),
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.alpha(if (isSelected) 1f else 0.30f)
+                        )
+                    }
+                }
+                item { Spacer(modifier = Modifier.height(itemHeight)) }
+            }
         }
     }
 }
 
 /**
  * Clean Digital Wellbeing / Google Clock style duration wheel dialog.
+ * Scroll any wheel with haptic ticks, or tap the center number to open the numpad.
  */
 @Composable
 fun HapticDurationPickerDialog(
@@ -179,92 +321,95 @@ fun HapticDurationPickerDialog(
             )
         },
         text = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                when (mode) {
-                    HapticPickerMode.HOURS_MINUTES -> {
-                        val hoursList = remember(maxValue) { (0..(maxValue / 3600).coerceAtLeast(1)).toList() }
-                        val minsList = remember { (0..59).toList() }
-                        HapticWheelColumn(
-                            values = hoursList,
-                            initialIndex = hoursList.indexOf(selectedHours).coerceAtLeast(0),
-                            formatLabel = { "$it" },
-                            onValueSelected = { selectedHours = it }
-                        )
-                        Text(
-                            text = "hr",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 6.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        HapticWheelColumn(
-                            values = minsList,
-                            initialIndex = minsList.indexOf(selectedMinutes).coerceAtLeast(0),
-                            formatLabel = { it.toString().padStart(2, '0') },
-                            onValueSelected = { selectedMinutes = it }
-                        )
-                        Text(
-                            text = "min",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 6.dp)
-                        )
-                    }
-                    HapticPickerMode.MINUTES_ONLY -> {
-                        val minM = (minValue / 60).coerceAtLeast(0)
-                        val maxM = (maxValue / 60).coerceAtLeast(minM + 1)
-                        val minsList = remember(minM, maxM) { (minM..maxM).toList() }
-                        HapticWheelColumn(
-                            values = minsList,
-                            initialIndex = minsList.indexOf(selectedMinutes.coerceIn(minM, maxM)).coerceAtLeast(0),
-                            formatLabel = { "$it" },
-                            onValueSelected = { selectedMinutes = it }
-                        )
-                        Text(
-                            text = "min",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 8.dp)
-                        )
-                    }
-                    HapticPickerMode.SECONDS_ONLY -> {
-                        val step = 5
-                        val secsList = remember(minValue, maxValue) {
-                            (minValue..maxValue step step).toList().let { list ->
-                                if (initialValue !in list && initialValue in minValue..maxValue) {
-                                    (list + initialValue).sorted()
-                                } else list
-                            }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    when (mode) {
+                        HapticPickerMode.HOURS_MINUTES -> {
+                            val hoursList = remember(maxValue) { (0..(maxValue / 3600).coerceAtLeast(1)).toList() }
+                            val minsList = remember { (0..59).toList() }
+                            HapticWheelColumn(
+                                values = hoursList,
+                                initialIndex = hoursList.indexOf(selectedHours).coerceAtLeast(0),
+                                formatLabel = { "$it" },
+                                onValueSelected = { selectedHours = it }
+                            )
+                            Text(
+                                text = "hr",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            HapticWheelColumn(
+                                values = minsList,
+                                initialIndex = minsList.indexOf(selectedMinutes).coerceAtLeast(0),
+                                formatLabel = { it.toString().padStart(2, '0') },
+                                onValueSelected = { selectedMinutes = it }
+                            )
+                            Text(
+                                text = "min",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
                         }
-                        HapticWheelColumn(
-                            values = secsList,
-                            initialIndex = secsList.indexOf(selectedSeconds).coerceAtLeast(0),
-                            formatLabel = { "$it" },
-                            onValueSelected = { selectedSeconds = it }
-                        )
-                        Text(
-                            text = "sec",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 8.dp)
-                        )
-                    }
-                    HapticPickerMode.COUNT_ONLY -> {
-                        val counts = remember(minValue, maxValue) { (minValue..maxValue).toList() }
-                        HapticWheelColumn(
-                            values = counts,
-                            initialIndex = counts.indexOf(selectedCount).coerceAtLeast(0),
-                            formatLabel = { "$it" },
-                            onValueSelected = { selectedCount = it }
-                        )
+                        HapticPickerMode.MINUTES_ONLY -> {
+                            val minM = (minValue / 60).coerceAtLeast(0)
+                            val maxM = (maxValue / 60).coerceAtLeast(minM + 1)
+                            val minsList = remember(minM, maxM) { (minM..maxM).toList() }
+                            HapticWheelColumn(
+                                values = minsList,
+                                initialIndex = minsList.indexOf(selectedMinutes.coerceIn(minM, maxM)).coerceAtLeast(0),
+                                formatLabel = { "$it" },
+                                onValueSelected = { selectedMinutes = it }
+                            )
+                            Text(
+                                text = "min",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        }
+                        HapticPickerMode.SECONDS_ONLY -> {
+                            val secsList = remember(minValue, maxValue) { (minValue..maxValue).toList() }
+                            HapticWheelColumn(
+                                values = secsList,
+                                initialIndex = secsList.indexOf(selectedSeconds).coerceAtLeast(0),
+                                formatLabel = { "$it" },
+                                onValueSelected = { selectedSeconds = it }
+                            )
+                            Text(
+                                text = "sec",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        }
+                        HapticPickerMode.COUNT_ONLY -> {
+                            val counts = remember(minValue, maxValue) { (minValue..maxValue).toList() }
+                            HapticWheelColumn(
+                                values = counts,
+                                initialIndex = counts.indexOf(selectedCount).coerceAtLeast(0),
+                                formatLabel = { "$it" },
+                                onValueSelected = { selectedCount = it }
+                            )
+                        }
                     }
                 }
+                Text(
+                    text = "Scroll or tap number to type",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                )
             }
         },
         confirmButton = {

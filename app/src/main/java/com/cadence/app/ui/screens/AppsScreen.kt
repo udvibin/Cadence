@@ -35,7 +35,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -76,7 +75,6 @@ import com.cadence.app.ui.components.CadenceIcons
 import com.cadence.app.ui.components.DayOfWeekSelector
 import com.cadence.app.ui.components.HapticDurationPickerDialog
 import com.cadence.app.ui.components.HapticPickerMode
-import com.cadence.app.ui.components.SectionEyebrow
 import com.cadence.app.ui.components.SettingValueRow
 import com.cadence.app.ui.components.TimeOfDayPickerChip
 import com.cadence.app.ui.theme.CadenceColors
@@ -283,17 +281,9 @@ fun AppRuleEditorSheet(
     }
     var graceSec by remember { mutableIntStateOf(existingRule?.graceWindowSec ?: defaults.defaultGraceSec) }
     var cooldownSec by remember { mutableIntStateOf(existingRule?.cooldownSec ?: defaults.defaultCooldownSec) }
-    var reminderMode by remember {
-        mutableStateOf(
-            if (existingRule != null) ReminderMode.fromName(existingRule.reminderMode)
-            else defaults.defaultReminderMode
-        )
-    }
-    var selectedLeadTimes by remember {
-        mutableStateOf(
-            if (existingRule != null) parseLeadTimesCsv(existingRule.reminderLeadTimesCsv)
-            else defaults.defaultReminderLeadTimesSec
-        )
+    val leadTimes = remember(existingRule, defaults) {
+        if (existingRule != null) parseLeadTimesCsv(existingRule.reminderLeadTimesCsv).ifEmpty { defaults.defaultReminderLeadTimesSec }
+        else defaults.defaultReminderLeadTimesSec
     }
     var pinToWidget by remember { mutableStateOf(existingRule?.pinToWidget ?: false) }
 
@@ -301,7 +291,6 @@ fun AppRuleEditorSheet(
 
     var showMoreOptions by remember { mutableStateOf(false) }
     var activePicker by remember { mutableStateOf<RulePickerKind?>(null) }
-    var showReminderDialog by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var showAddScheduleForm by remember { mutableStateOf(false) }
 
@@ -383,12 +372,12 @@ fun AppRuleEditorSheet(
                 // Expandable "More options" row
                 val moreSummary = buildList {
                     if (sessionBlockSec != null) add("${graceSec}s grace")
-                    if (reminderMode != ReminderMode.OFF) {
-                        add("${selectedLeadTimes.size} alert${if (selectedLeadTimes.size == 1) "" else "s"}")
+                    if (schedules.isNotEmpty()) {
+                        add("${schedules.size} schedule${if (schedules.size == 1) "" else "s"}")
                     } else {
-                        add("reminders off")
+                        add("Schedules")
                     }
-                    if (schedules.isNotEmpty()) add("${schedules.size} schedule${if (schedules.size == 1) "" else "s"}")
+                    if (pinToWidget) add("Pinned to widget")
                 }.joinToString(" · ")
 
                 Row(
@@ -429,22 +418,6 @@ fun AppRuleEditorSheet(
                                 onClick = { activePicker = RulePickerKind.GRACE_WINDOW }
                             )
                         }
-
-                        HorizontalDivider(color = borderCol.copy(alpha = 0.45f))
-                        val reminderSummary = if (reminderMode == ReminderMode.OFF) {
-                            "Off"
-                        } else {
-                            val leads = if (selectedLeadTimes.isEmpty()) "none"
-                            else selectedLeadTimes.sortedDescending().joinToString(", ") { formatDurationShort(it) }
-                            "${reminderMode.label} · $leads"
-                        }
-                        SettingValueRow(
-                            title = "Reminders & haptics",
-                            subtitle = reminderSummary,
-                            valueText = if (reminderMode == ReminderMode.OFF) "Off" else "${selectedLeadTimes.size} alert${if (selectedLeadTimes.size == 1) "" else "s"}",
-                            enabled = !strictLocked,
-                            onClick = { showReminderDialog = true }
-                        )
 
                         HorizontalDivider(color = borderCol.copy(alpha = 0.45f))
                         SettingValueRow(
@@ -511,8 +484,8 @@ fun AppRuleEditorSheet(
                                 sessionBlockSec = sessionBlockSec,
                                 graceWindowSec = graceSec,
                                 cooldownSec = cooldownSec,
-                                reminderMode = reminderMode.name,
-                                reminderLeadTimesCsv = formatLeadTimesCsv(selectedLeadTimes),
+                                reminderMode = ReminderMode.NOTIFICATION_AND_HAPTIC.name,
+                                reminderLeadTimesCsv = formatLeadTimesCsv(leadTimes),
                                 customEmergencyPasses = existingRule?.customEmergencyPasses,
                                 pinToWidget = pinToWidget
                             ),
@@ -601,82 +574,6 @@ fun AppRuleEditorSheet(
             )
         }
         null -> Unit
-    }
-
-    if (showReminderDialog) {
-        var showLeadPicker by remember { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { showReminderDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            title = { Text("Reminders & haptics") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ReminderMode.entries.forEach { mode ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { reminderMode = mode }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = reminderMode == mode,
-                                onClick = { reminderMode = mode }
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(mode.label, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-
-                    if (reminderMode != ReminderMode.OFF) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = borderCol)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SectionEyebrow("Warn before expiry", modifier = Modifier.weight(1f))
-                            TextButton(onClick = { showLeadPicker = true }) {
-                                Text("+ Add", color = CadenceColors.indigoAccent())
-                            }
-                        }
-                        selectedLeadTimes.sortedDescending().forEach { sec ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "${formatDurationShort(sec)} before end",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                IconButton(onClick = { selectedLeadTimes = selectedLeadTimes - sec }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Remove", tint = CadenceColors.Coral)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showReminderDialog = false }) { Text("Done") }
-            }
-        )
-
-        if (showLeadPicker) {
-            HapticDurationPickerDialog(
-                title = "Add reminder lead time",
-                mode = HapticPickerMode.SECONDS_ONLY,
-                initialValue = 30,
-                minValue = 10,
-                maxValue = 300,
-                onDismiss = { showLeadPicker = false },
-                onConfirm = { sec ->
-                    selectedLeadTimes = (selectedLeadTimes + sec).distinct().sortedDescending()
-                    showLeadPicker = false
-                }
-            )
-        }
     }
 
     if (showScheduleDialog) {

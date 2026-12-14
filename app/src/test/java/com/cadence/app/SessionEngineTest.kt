@@ -66,6 +66,7 @@ class SessionEngineTest {
     private class RecordingCallback : EngineCallback {
         val locks = mutableListOf<Pair<String, AppLockStatus>>()
         val reminders = mutableListOf<Triple<String, Int, Boolean>>()
+        val clearedReminders = mutableListOf<String>()
         val persistedUsage = mutableListOf<DailyUsageEntity>()
         val persistedRuntime = mutableListOf<AppRuntimeStateEntity>()
 
@@ -83,7 +84,9 @@ class SessionEngineTest {
             reminders.add(Triple(packageName, remainingSec, isFinalWarning))
         }
 
-        override fun onClearReminder(packageName: String) {}
+        override fun onClearReminder(packageName: String) {
+            clearedReminders.add(packageName)
+        }
         override fun onPersistUsage(entity: DailyUsageEntity) { persistedUsage.add(entity) }
         override fun onPersistRuntime(entity: AppRuntimeStateEntity) { persistedRuntime.add(entity) }
         override fun onLockNowAutoExpired() {}
@@ -107,7 +110,7 @@ class SessionEngineTest {
                     sessionBlockSec = 300, // 5m block
                     graceWindowSec = 15,
                     cooldownSec = 900,
-                    reminderMode = ReminderMode.OFF.name
+                    reminderLeadTimesCsv = ""
                 )
             ),
             profiles = emptyList(),
@@ -221,7 +224,7 @@ class SessionEngineTest {
                     sessionBlockSec = 300, // 5m block
                     graceWindowSec = 15,
                     cooldownSec = 600,
-                    reminderMode = ReminderMode.OFF.name
+                    reminderLeadTimesCsv = ""
                 )
             ),
             profiles = emptyList(),
@@ -279,5 +282,48 @@ class SessionEngineTest {
         // In Strict Mode, emergency unlock is never allowed even with passes available
         engine.updateSettings(GlobalSettings(lockNowActive = true, strictModeEnabled = true, defaultDailyPasses = 5))
         assertFalse(engine.grantEmergencyUnlock(ig))
+    }
+
+    @Test
+    fun closingAppOrScreenOffClearsActiveReminderNotificationImmediately() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        engine.hydrate(
+            settings = GlobalSettings(),
+            rules = listOf(
+                AppRuleEntity(
+                    packageName = ig,
+                    sessionBlockSec = 300,
+                    graceWindowSec = 15,
+                    cooldownSec = 600,
+                    reminderLeadTimesCsv = "60,15"
+                )
+            ),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(),
+            runtimeStates = emptyList()
+        )
+
+        engine.onForegroundAppChanged(ig)
+        // Fire the 60s pre-expiry reminder
+        scheduler.fire(clock)
+        assertEquals(1, cb.reminders.size)
+        assertTrue(cb.clearedReminders.isEmpty())
+
+        // User closes IG to Home before block ends -> notification must clear immediately!
+        engine.onForegroundAppChanged("com.android.launcher")
+        assertEquals(listOf(ig), cb.clearedReminders)
+
+        // Return to IG, fire reminder again, then turn screen off -> must also clear immediately!
+        clock.advanceSec(5)
+        engine.onForegroundAppChanged(ig)
+        scheduler.fire(clock)
+        engine.onScreenOff()
+        assertEquals(listOf(ig, ig), cb.clearedReminders)
     }
 }
