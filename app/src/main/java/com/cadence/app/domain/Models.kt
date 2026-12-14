@@ -1,6 +1,7 @@
 package com.cadence.app.domain
 
 import android.graphics.drawable.Drawable
+import androidx.compose.runtime.Immutable
 
 enum class AppThemeMode(val label: String) {
     SYSTEM("System"),
@@ -32,6 +33,7 @@ enum class LockReason(val title: String) {
     COOLDOWN("Cooldown active")
 }
 
+@Immutable
 data class AppLockStatus(
     val isLocked: Boolean,
     val reason: LockReason? = null,
@@ -58,12 +60,14 @@ data class ActiveSessionSnapshot(
     val lastChangeElapsedMs: Long
 )
 
+@Immutable
 data class InstalledAppInfo(
     val packageName: String,
     val label: String,
     val icon: Drawable? = null
 )
 
+@Immutable
 data class AppUsageStat(
     val packageName: String,
     val label: String,
@@ -71,18 +75,21 @@ data class AppUsageStat(
     val launchCount: Int = 0
 )
 
+@Immutable
 data class DayUsageTotal(
     val dateKey: String,
     val dayLabel: String,
     val totalForegroundSec: Int
 )
 
+@Immutable
 data class DailyScreenTimeSummary(
     val dateKey: String,
     val totalForegroundSec: Int,
     val appStats: List<AppUsageStat>
 )
 
+@Immutable
 data class WeeklyScreenTimeReport(
     val totalForegroundSec: Int,
     val dailyAverageSec: Int,
@@ -93,6 +100,7 @@ data class WeeklyScreenTimeReport(
     val perDayAppStats: Map<String, List<AppUsageStat>> = emptyMap()
 )
 
+@Immutable
 data class GlobalSettings(
     val lockNowActive: Boolean = false,
     val lockNowUntilEpochMs: Long? = null,
@@ -123,6 +131,7 @@ data class GlobalSettings(
     val onboardingCompleted: Boolean = false
 )
 
+@Immutable
 data class PermissionHealth(
     val usageAccessGranted: Boolean,
     val accessibilityEnabled: Boolean,
@@ -135,7 +144,9 @@ data class PermissionHealth(
         get() = usageAccessGranted && accessibilityEnabled && notificationsGranted
 
     val grantedCount: Int
-        get() = listOf(usageAccessGranted, accessibilityEnabled, notificationsGranted).count { it }
+        get() = (if (usageAccessGranted) 1 else 0) +
+            (if (accessibilityEnabled) 1 else 0) +
+            (if (notificationsGranted) 1 else 0)
 }
 
 fun formatDurationShort(totalSec: Int): String {

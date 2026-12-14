@@ -4,14 +4,17 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
+import com.cadence.app.domain.AggregatedBucketStats
 import com.cadence.app.domain.AppUsageStat
 import com.cadence.app.domain.DailyScreenTimeSummary
 import com.cadence.app.domain.DayUsageTotal
 import com.cadence.app.domain.UsageEventAggregator
 import com.cadence.app.domain.UsageEventKind
-import com.cadence.app.domain.UsageEventSample
 import com.cadence.app.domain.WeeklyScreenTimeReport
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
@@ -27,9 +30,8 @@ import java.util.Locale
  * system-maintained UsageStatsManager, queried strictly on demand (UI open,
  * widget refresh, or weekly digest alarm).
  *
- * Uses per-(package, activityClass, instanceId) tracking with a 2-hour pre-window
- * lookback so multi-activity apps (Instagram, X, etc.) and cross-midnight sessions
- * match Android Digital Wellbeing accurately.
+ * Uses zero-allocation streaming over UsageEvents + a short 2.5s coalescing cache
+ * so cold-start hydration, ViewModel, and widgets share a single IPC pass.
  */
 class ScreenTimeRepository(
     private val context: Context,
@@ -37,6 +39,14 @@ class ScreenTimeRepository(
 ) {
     private val usageStatsManager: UsageStatsManager? =
         context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+
+    private val todayMutex = Mutex()
+    @Volatile
+    private var cachedTodaySummary: DailyScreenTimeSummary? = null
+    @Volatile
+    private var cachedTodayElapsedMs: Long = 0L
+    @Volatile
+    private var cachedTodayKeyHash: Int = 0
 
     private val defaultSystemExclusions = setOf(
         "com.android.systemui",
@@ -70,36 +80,70 @@ class ScreenTimeRepository(
         return ZonedDateTime.of(logicalDate, resetTime, zoneId).toInstant().toEpochMilli()
     }
 
+    fun getCachedTodaySummary(): DailyScreenTimeSummary? = cachedTodaySummary
+
+    fun invalidateTodayCache() {
+        cachedTodayElapsedMs = 0L
+    }
+
     suspend fun getTodaySummary(
         dailyResetMinute: Int = 0,
         excludedPackages: Set<String> = emptySet(),
-        nowEpochMs: Long = System.currentTimeMillis()
+        nowEpochMs: Long = System.currentTimeMillis(),
+        forceRefresh: Boolean = false
     ): DailyScreenTimeSummary = withContext(Dispatchers.IO) {
-        val zone = ZoneId.systemDefault()
-        val logicalToday = Instant.ofEpochMilli(nowEpochMs)
-            .atZone(zone)
-            .minusMinutes(dailyResetMinute.toLong())
-            .toLocalDate()
-        val startMs = startOfLogicalDayEpochMs(logicalToday, dailyResetMinute, zone)
-        val endMs = maxOf(nowEpochMs, startMs)
-        val dateKey = logicalToday.format(DateTimeFormatter.ISO_LOCAL_DATE)
+        val keyHash = 31 * dailyResetMinute + excludedPackages.hashCode()
+        if (!forceRefresh) {
+            val cached = cachedTodaySummary
+            if (cached != null &&
+                cachedTodayKeyHash == keyHash &&
+                (SystemClock.elapsedRealtime() - cachedTodayElapsedMs) < TODAY_CACHE_TTL_MS
+            ) {
+                return@withContext cached
+            }
+        }
 
-        val exclusions = buildExclusionSet(excludedPackages)
-        val launchablePkgs = installedApps.getLaunchablePackageSet()
+        todayMutex.withLock {
+            if (!forceRefresh) {
+                val cached = cachedTodaySummary
+                if (cached != null &&
+                    cachedTodayKeyHash == keyHash &&
+                    (SystemClock.elapsedRealtime() - cachedTodayElapsedMs) < TODAY_CACHE_TTL_MS
+                ) {
+                    return@withLock cached
+                }
+            }
 
-        val boundaries = longArrayOf(startMs, endMs)
-        val bucket = queryAndAggregate(
-            boundaries = boundaries,
-            excludedPackages = exclusions,
-            allowedPackages = launchablePkgs
-        ).firstOrNull()
+            val zone = ZoneId.systemDefault()
+            val logicalToday = Instant.ofEpochMilli(nowEpochMs)
+                .atZone(zone)
+                .minusMinutes(dailyResetMinute.toLong())
+                .toLocalDate()
+            val startMs = startOfLogicalDayEpochMs(logicalToday, dailyResetMinute, zone)
+            val endMs = maxOf(nowEpochMs, startMs)
+            val dateKey = logicalToday.format(DateTimeFormatter.ISO_LOCAL_DATE)
 
-        val stats = bucket?.let { toSortedAppStats(it.durationMsByPkg, it.launchCountByPkg) }.orEmpty()
-        DailyScreenTimeSummary(
-            dateKey = dateKey,
-            totalForegroundSec = stats.sumOf { it.totalForegroundSec },
-            appStats = stats
-        )
+            val exclusions = buildExclusionSet(excludedPackages)
+            val launchablePkgs = installedApps.getLaunchablePackageSet()
+
+            val boundaries = longArrayOf(startMs, endMs)
+            val bucket = queryAndAggregate(
+                boundaries = boundaries,
+                excludedPackages = exclusions,
+                allowedPackages = launchablePkgs
+            ).firstOrNull()
+
+            val stats = bucket?.let { toSortedAppStats(it.durationMsByPkg, it.launchCountByPkg) }.orEmpty()
+            val summary = DailyScreenTimeSummary(
+                dateKey = dateKey,
+                totalForegroundSec = stats.sumOf { it.totalForegroundSec },
+                appStats = stats
+            )
+            cachedTodaySummary = summary
+            cachedTodayKeyHash = keyHash
+            cachedTodayElapsedMs = SystemClock.elapsedRealtime()
+            summary
+        }
     }
 
     suspend fun getWeeklyReport(
@@ -131,14 +175,15 @@ class ScreenTimeRepository(
             allowedPackages = launchablePkgs
         )
 
-        val prevTotalSec = buckets.getOrNull(0)?.durationMsByPkg?.values
-            ?.asSequence()
-            ?.filter { it >= 1000L }
-            ?.sumOf { (it / 1000L).toInt() } ?: 0
+        var prevTotalSec = 0
+        buckets.getOrNull(0)?.durationMsByPkg?.values?.forEach { ms ->
+            if (ms >= 1000L) prevTotalSec += (ms / 1000L).toInt()
+        }
 
+        val locale = Locale.getDefault()
         val dailyTotals = ArrayList<DayUsageTotal>(7)
-        val weekTotalsByPkg = HashMap<String, Int>()
-        val weekLaunchesByPkg = HashMap<String, Int>()
+        val weekTotalsByPkg = HashMap<String, Int>(48)
+        val weekLaunchesByPkg = HashMap<String, Int>(48)
         val perDayAppStats = LinkedHashMap<String, List<AppUsageStat>>(7)
 
         for (i in 0..6) {
@@ -151,7 +196,7 @@ class ScreenTimeRepository(
             dailyTotals.add(
                 DayUsageTotal(
                     dateKey = dateKey,
-                    dayLabel = day.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()),
+                    dayLabel = day.dayOfWeek.getDisplayName(TextStyle.SHORT, locale),
                     totalForegroundSec = dayTotalSec
                 )
             )
@@ -168,17 +213,20 @@ class ScreenTimeRepository(
             null
         }
 
-        val topApps = weekTotalsByPkg.entries
-            .filter { it.value > 0 }
-            .map { (pkg, sec) ->
-                AppUsageStat(
-                    packageName = pkg,
-                    label = installedApps.getAppLabel(pkg),
-                    totalForegroundSec = sec,
-                    launchCount = weekLaunchesByPkg[pkg] ?: 0
+        val topApps = ArrayList<AppUsageStat>(weekTotalsByPkg.size)
+        for ((pkg, sec) in weekTotalsByPkg) {
+            if (sec > 0) {
+                topApps.add(
+                    AppUsageStat(
+                        packageName = pkg,
+                        label = installedApps.getAppLabel(pkg),
+                        totalForegroundSec = sec,
+                        launchCount = weekLaunchesByPkg[pkg] ?: 0
+                    )
                 )
             }
-            .sortedByDescending { it.totalForegroundSec }
+        }
+        topApps.sortByDescending { it.totalForegroundSec }
 
         WeeklyScreenTimeReport(
             totalForegroundSec = currentWeekTotal,
@@ -195,76 +243,46 @@ class ScreenTimeRepository(
         boundaries: LongArray,
         excludedPackages: Set<String>,
         allowedPackages: Set<String>
-    ) = run {
-        val manager = usageStatsManager
+    ): List<AggregatedBucketStats> {
+        val manager = usageStatsManager ?: return emptyList()
         val windowStart = boundaries.first()
         val windowEnd = boundaries.last()
+        if (windowEnd <= windowStart) return emptyList()
+
         val queryStart = (windowStart - LOOKBACK_MS).coerceAtLeast(0L)
+        val events = runCatching { manager.queryEvents(queryStart, windowEnd) }.getOrNull()
+            ?: return emptyList()
 
-        val events = if (manager != null && windowEnd > windowStart) {
-            runCatching { manager.queryEvents(queryStart, windowEnd) }.getOrNull()
-        } else {
-            null
-        }
-
-        if (events == null) {
-            emptyList()
-        } else {
-            val stream = Iterable {
-                object : Iterator<UsageEventSample> {
-                    private val reusable = UsageEvents.Event()
-                    private var nextSample: UsageEventSample? = null
-
-                    private fun advance() {
-                        nextSample = null
-                        while (events.hasNextEvent()) {
-                            events.getNextEvent(reusable)
-                            val kind = mapEventKind(reusable.eventType) ?: continue
-                            nextSample = UsageEventSample(
-                                packageName = reusable.packageName,
-                                activityKey = reusable.className.orEmpty(),
-                                timestampMs = reusable.timeStamp,
-                                kind = kind
-                            )
-                            return
-                        }
-                    }
-
-                    init {
-                        advance()
-                    }
-
-                    override fun hasNext(): Boolean = nextSample != null
-
-                    override fun next(): UsageEventSample {
-                        val out = nextSample ?: throw NoSuchElementException()
-                        advance()
-                        return out
-                    }
-                }
-            }
-
-            UsageEventAggregator.aggregateIntoBuckets(
-                events = stream,
-                boundaries = boundaries,
-                excludedPackages = excludedPackages,
-                allowedPackages = allowedPackages
+        val accumulator = UsageEventAggregator.BucketAccumulator(
+            boundaries = boundaries,
+            excludedPackages = excludedPackages,
+            allowedPackages = allowedPackages
+        )
+        val reusable = UsageEvents.Event()
+        while (events.hasNextEvent()) {
+            events.getNextEvent(reusable)
+            val kind = mapEventKind(reusable.eventType) ?: continue
+            accumulator.onEvent(
+                packageName = reusable.packageName,
+                activityKey = reusable.className ?: "",
+                timestampMs = reusable.timeStamp,
+                kind = kind
             )
         }
+        return accumulator.finish()
     }
 
+    @Suppress("DEPRECATION")
     private fun mapEventKind(eventType: Int): UsageEventKind? = when {
         eventType == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
             eventType == UsageEvents.Event.KEYGUARD_SHOWN ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && eventType == UsageEvents.Event.DEVICE_SHUTDOWN) ->
             UsageEventKind.SCREEN_OFF
 
-        @Suppress("DEPRECATION")
         eventType == UsageEvents.Event.MOVE_TO_FOREGROUND ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && eventType == UsageEvents.Event.ACTIVITY_RESUMED) ->
             UsageEventKind.ACTIVITY_RESUMED
 
-        @Suppress("DEPRECATION")
         eventType == UsageEvents.Event.MOVE_TO_BACKGROUND ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && eventType == UsageEvents.Event.ACTIVITY_PAUSED) ->
             UsageEventKind.ACTIVITY_PAUSED
@@ -278,19 +296,23 @@ class ScreenTimeRepository(
     private fun toSortedAppStats(
         durationMsByPkg: Map<String, Long>,
         launchCountByPkg: Map<String, Int>
-    ): List<AppUsageStat> = durationMsByPkg.entries
-        .asSequence()
-        .filter { it.value >= 1000L }
-        .map { (pkg, ms) ->
-            AppUsageStat(
-                packageName = pkg,
-                label = installedApps.getAppLabel(pkg),
-                totalForegroundSec = (ms / 1000L).toInt(),
-                launchCount = launchCountByPkg[pkg] ?: 0
-            )
+    ): List<AppUsageStat> {
+        val out = ArrayList<AppUsageStat>(durationMsByPkg.size)
+        for ((pkg, ms) in durationMsByPkg) {
+            if (ms >= 1000L) {
+                out.add(
+                    AppUsageStat(
+                        packageName = pkg,
+                        label = installedApps.getAppLabel(pkg),
+                        totalForegroundSec = (ms / 1000L).toInt(),
+                        launchCount = launchCountByPkg[pkg] ?: 0
+                    )
+                )
+            }
         }
-        .sortedByDescending { it.totalForegroundSec }
-        .toList()
+        out.sortByDescending { it.totalForegroundSec }
+        return out
+    }
 
     private fun buildExclusionSet(userExcluded: Set<String>): Set<String> {
         val result = HashSet<String>(defaultSystemExclusions.size + userExcluded.size + 4)
@@ -303,5 +325,6 @@ class ScreenTimeRepository(
 
     companion object {
         private const val LOOKBACK_MS = 2L * 3600_000L // 2h lookback catches cross-midnight sessions
+        private const val TODAY_CACHE_TTL_MS = 2_500L // Coalesces back-to-back startup/widget queries
     }
 }

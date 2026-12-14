@@ -35,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +71,7 @@ import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.hypot
 
+@Immutable
 data class RingSegment(
     val packageName: String?,
     val label: String,
@@ -717,20 +719,21 @@ fun AppIconView(
     }
 }
 
+private val DAYS_OF_WEEK = listOf(
+    DayOfWeek.MONDAY to "M",
+    DayOfWeek.TUESDAY to "T",
+    DayOfWeek.WEDNESDAY to "W",
+    DayOfWeek.THURSDAY to "T",
+    DayOfWeek.FRIDAY to "F",
+    DayOfWeek.SATURDAY to "S",
+    DayOfWeek.SUNDAY to "S"
+)
+
 @Composable
 fun DayOfWeekSelector(
     daysBitmask: Int,
     onChanged: (Int) -> Unit
 ) {
-    val days = listOf(
-        DayOfWeek.MONDAY to "M",
-        DayOfWeek.TUESDAY to "T",
-        DayOfWeek.WEDNESDAY to "W",
-        DayOfWeek.THURSDAY to "T",
-        DayOfWeek.FRIDAY to "F",
-        DayOfWeek.SATURDAY to "S",
-        DayOfWeek.SUNDAY to "S"
-    )
     val activeBg = CadenceColors.indigoAccent()
     val borderCol = CadenceColors.cardBorder()
 
@@ -738,7 +741,7 @@ fun DayOfWeekSelector(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        days.forEach { (dow, letter) ->
+        DAYS_OF_WEEK.forEach { (dow, letter) ->
             val enabled = ScheduleEvaluator.isDayEnabled(daysBitmask, dow)
             val bit = ScheduleEvaluator.bitForDay(dow)
             Surface(

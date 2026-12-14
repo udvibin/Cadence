@@ -29,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,7 +49,7 @@ class CadenceContainer(private val appContext: Context) {
     val screenTime = ScreenTimeRepository(appContext, installedApps)
     val reminderManager = ReminderManager(appContext)
     val alarmScheduler = AlarmScheduler(appContext)
-    val backupManager = BackupManager(database, settingsStore)
+    val backupManager: BackupManager by lazy { BackupManager(database, settingsStore) }
 
     private val _engineRevision = MutableStateFlow(0L)
     val engineRevision: StateFlow<Long> = _engineRevision.asStateFlow()
@@ -164,54 +165,38 @@ class CadenceContainer(private val appContext: Context) {
     fun ensureEngineHydrated() {
         if (hydrationStarted) return
         hydrationStarted = true
-        reminderManager.ensureChannels()
 
         scope.launch {
-            val settings = settingsStore.settingsFlow.first()
+            val settingsDeferred = async { settingsStore.settingsFlow.first() }
+            val rulesDeferred = async { database.appRuleDao().getAll() }
+            val profilesDeferred = async { database.lockProfileDao().getAllWithDetails() }
+            val perAppDeferred = async { database.scheduleWindowDao().getAllPerApp() }
+            val runtimeDeferred = async { database.runtimeStateDao().getAll() }
+            launch { reminderManager.ensureChannels() }
+
+            val settings = settingsDeferred.await()
             currentSettingsSnapshot = settings
-            val rules = database.appRuleDao().getAll()
-            val profiles = database.lockProfileDao().getAllWithDetails()
-            val perApp = database.scheduleWindowDao().getAllPerApp()
             val dateKey = screenTime.currentDateKey(dailyResetMinute = settings.dailyResetMinute)
             val usage = database.dailyUsageDao().getForDate(dateKey)
-            val runtime = database.runtimeStateDao().getAll()
 
             sessionEngine.hydrate(
                 settings = settings,
-                rules = rules,
-                profiles = profiles,
-                perAppSchedules = perApp,
+                rules = rulesDeferred.await(),
+                profiles = profilesDeferred.await(),
+                perAppSchedules = perAppDeferred.await(),
                 todayUsage = usage,
-                runtimeStates = runtime
+                runtimeStates = runtimeDeferred.await()
             )
-            // Populate launchable + safety-exempt packages for Allowlist Focus & Mindful Pause
-            runCatching {
-                val launchable = installedApps.getLaunchablePackageSet()
-                sessionEngine.updateDevicePackages(
-                    launchable = launchable,
-                    safetyExempt = buildSafetyExemptPackages()
-                )
-            }
-            // Seed today's existing foreground usage + open counts from Android UsageStatsManager
-            runCatching {
-                val sysToday = screenTime.getTodaySummary(
-                    dailyResetMinute = settings.dailyResetMinute,
-                    excludedPackages = settings.excludedScreenTimePackages
-                )
-                sessionEngine.seedDailyUsageFromSystem(
-                    statsByPkg = sysToday.appStats.associate { it.packageName to it.totalForegroundSec },
-                    opensByPkg = sysToday.appStats.associate { it.packageName to it.launchCount }
-                )
-            }
+            // Populate safety-exempt packages immediately (no heavy PackageManager scan yet)
+            sessionEngine.updateDevicePackages(
+                launchable = emptySet(),
+                safetyExempt = buildSafetyExemptPackages()
+            )
+            // Unblock UI, AccessibilityService & widgets immediately after Room + DataStore hydrate
             hydratedDeferred.complete(Unit)
+            observeLiveChanges()
 
-            // Keep SQLite compact: prune daily_usage rows older than 30 days
-            runCatching {
-                val cutoffKey = java.time.LocalDate.now().minusDays(30)
-                    .format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE)
-                database.dailyUsageDao().pruneOlderThan(cutoffKey)
-            }
-
+            // Schedule alarms & Focus notification immediately
             alarmScheduler.scheduleWeeklySummary(
                 enabled = settings.weeklySummaryEnabled,
                 isoDayOfWeek = settings.weeklySummaryDayOfWeek,
@@ -224,7 +209,31 @@ class CadenceContainer(private val appContext: Context) {
             syncFocusNotification(settings)
             rescheduleNextScheduleAlarm()
 
-            observeLiveChanges()
+            // Run slower PackageManager + UsageStatsManager seeding + 30-day DB prune off the critical startup path
+            launch {
+                runCatching {
+                    val launchable = installedApps.getLaunchablePackageSet()
+                    sessionEngine.updateDevicePackages(
+                        launchable = launchable,
+                        safetyExempt = buildSafetyExemptPackages()
+                    )
+                }
+                runCatching {
+                    val sysToday = screenTime.getTodaySummary(
+                        dailyResetMinute = settings.dailyResetMinute,
+                        excludedPackages = settings.excludedScreenTimePackages
+                    )
+                    sessionEngine.seedDailyUsageFromSystem(
+                        statsByPkg = sysToday.appStats.associate { it.packageName to it.totalForegroundSec },
+                        opensByPkg = sysToday.appStats.associate { it.packageName to it.launchCount }
+                    )
+                }
+                runCatching {
+                    val cutoffKey = java.time.LocalDate.now().minusDays(30)
+                        .format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE)
+                    database.dailyUsageDao().pruneOlderThan(cutoffKey)
+                }
+            }
         }
     }
 
@@ -236,6 +245,8 @@ class CadenceContainer(private val appContext: Context) {
     private fun observeLiveChanges() {
         scope.launch {
             settingsStore.settingsFlow.drop(1).collect { s ->
+                // Skip redundant engine/widget churn if toggleLockNow/stopFocusMode already applied & synced
+                if (s == currentSettingsSnapshot) return@collect
                 currentSettingsSnapshot = s
                 sessionEngine.updateSettings(s)
                 alarmScheduler.scheduleLockNowExpiry(if (s.lockNowActive) s.lockNowUntilEpochMs else null)
@@ -362,16 +373,17 @@ class CadenceContainer(private val appContext: Context) {
         if (current.strictModeEnabled && current.lockNowUntilEpochMs != null) {
             return false
         }
-        settingsStore.setLockNow(active = false, untilEpochMs = null, startedAtEpochMs = null)
-        alarmScheduler.scheduleLockNowExpiry(null)
-        reminderManager.cancelFocusSessionNotification()
         currentSettingsSnapshot = current.copy(
             lockNowActive = false,
             lockNowUntilEpochMs = null,
             lockNowStartedAtEpochMs = null
         )
+        settingsStore.setLockNow(active = false, untilEpochMs = null, startedAtEpochMs = null)
+        alarmScheduler.scheduleLockNowExpiry(null)
+        reminderManager.cancelFocusSessionNotification()
         sessionEngine.updateSettings(currentSettingsSnapshot)
         if (syncWidgets) {
+            synchronized(widgetLock) { widgetUpdateJob?.cancel() }
             _engineRevision.value = _engineRevision.value + 1L
             WidgetUpdater.updateAll(appContext)
             LockNowTileService.requestListeningUpdate(appContext)
@@ -424,19 +436,20 @@ class CadenceContainer(private val appContext: Context) {
             return false
         }
 
-        settingsStore.setLockNow(nextActive, nextUntil, nextStarted)
-        alarmScheduler.scheduleLockNowExpiry(nextUntil)
         currentSettingsSnapshot = current.copy(
             lockNowActive = nextActive,
             lockNowUntilEpochMs = nextUntil,
             lockNowStartedAtEpochMs = nextStarted
         )
+        settingsStore.setLockNow(nextActive, nextUntil, nextStarted)
+        alarmScheduler.scheduleLockNowExpiry(nextUntil)
         sessionEngine.updateSettings(currentSettingsSnapshot)
         syncFocusNotification(currentSettingsSnapshot)
         if (nextActive) {
             sessionEngine.reevaluateCurrentForeground()
         }
         if (syncWidgets) {
+            synchronized(widgetLock) { widgetUpdateJob?.cancel() }
             _engineRevision.value = _engineRevision.value + 1L
             WidgetUpdater.updateAll(appContext)
             LockNowTileService.requestListeningUpdate(appContext)
@@ -490,6 +503,11 @@ class CadenceContainer(private val appContext: Context) {
 
     private var widgetUpdateJob: Job? = null
     private val widgetLock = Any()
+
+    fun bumpRevisionOnly() {
+        synchronized(widgetLock) { widgetUpdateJob?.cancel() }
+        _engineRevision.value = _engineRevision.value + 1L
+    }
 
     fun bumpStateAndWidgets() {
         _engineRevision.value = _engineRevision.value + 1L

@@ -24,6 +24,7 @@ data class AggregatedBucketStats(
  * - Tracks active activities per (packageName, activityKey) so a delayed ACTIVITY_STOPPED from a
  *   previously paused Activity inside multi-activity apps (e.g. Instagram Feed -> Reels/Stories/DMs)
  *   NEVER prematurely kills the newly resumed Activity's foreground timer.
+ * - Zero per-event object or concatenated-string allocations via [BucketAccumulator.onEvent].
  * - Supports a pre-window lookback (e.g. 2h before midnight) whose spans are clamped accurately
  *   into contiguous [boundaries[i], boundaries[i + 1]) buckets.
  * - Closes all active sessions cleanly on SCREEN_NON_INTERACTIVE / KEYGUARD_SHOWN / DEVICE_SHUTDOWN.
@@ -36,32 +37,99 @@ object UsageEventAggregator {
     private const val STOP_AFTER_RESUME_GUARD_MS = 2_500L
 
     /**
-     * Aggregates [events] into `boundaries.size - 1` contiguous time buckets
-     * `[boundaries[b], boundaries[b + 1])`.
-     * Events before `boundaries[0]` are processed solely to seed already-open sessions crossing
-     * into `boundaries[0]` (e.g. an app opened at 11:50 PM and kept open past midnight).
+     * Streaming zero-allocation accumulator for Android's [android.app.usage.UsageEvents] loop.
      */
-    fun aggregateIntoBuckets(
-        events: Iterable<UsageEventSample>,
-        boundaries: LongArray,
-        excludedPackages: Set<String> = emptySet(),
-        allowedPackages: Set<String> = emptySet()
-    ): List<AggregatedBucketStats> {
-        require(boundaries.size >= 2) { "Need at least 2 boundaries (start, end)" }
-        val bucketCount = boundaries.size - 1
-        val windowStart = boundaries[0]
-        val windowEnd = boundaries[bucketCount]
+    class BucketAccumulator(
+        private val boundaries: LongArray,
+        private val excludedPackages: Set<String> = emptySet(),
+        private val allowedPackages: Set<String> = emptySet()
+    ) {
+        init {
+            require(boundaries.size >= 2) { "Need at least 2 boundaries (start, end)" }
+        }
 
-        val durByBucket = Array(bucketCount) { HashMap<String, Long>() }
-        val launchByBucket = Array(bucketCount) { HashMap<String, Int>() }
+        private val bucketCount = boundaries.size - 1
+        private val windowStart = boundaries[0]
+        private val windowEnd = boundaries[bucketCount]
 
-        // Per-package active activity class keys and last-resumed timestamp per (pkg, activityKey)
-        val activeInstancesByPkg = HashMap<String, HashSet<String>>()
-        val lastResumedByPkgActivity = HashMap<String, Long>()
-        val sessionStartByPkg = HashMap<String, Long>()
-        val lastClosedByPkg = HashMap<String, Long>()
+        private val durByBucket = Array(bucketCount) { HashMap<String, Long>(32) }
+        private val launchByBucket = Array(bucketCount) { HashMap<String, Int>(32) }
 
-        fun recordSpan(pkg: String, rawStart: Long, rawEnd: Long) {
+        // Nested maps avoid per-event "$pkg/$activityKey" StringBuilder allocations across 30k+ events
+        private val activeInstancesByPkg = HashMap<String, HashSet<String>>(16)
+        private val lastResumedByPkg = HashMap<String, HashMap<String, Long>>(32)
+        private val sessionStartByPkg = HashMap<String, Long>(16)
+        private val lastClosedByPkg = HashMap<String, Long>(32)
+
+        fun onEvent(
+            packageName: String?,
+            activityKey: String,
+            timestampMs: Long,
+            kind: UsageEventKind
+        ) {
+            if (timestampMs > windowEnd) return
+
+            if (kind == UsageEventKind.SCREEN_OFF) {
+                closeAllActive(timestampMs)
+                return
+            }
+
+            val pkg = packageName ?: return
+            if (pkg in excludedPackages) return
+            if (allowedPackages.isNotEmpty() && pkg !in allowedPackages) return
+
+            when (kind) {
+                UsageEventKind.ACTIVITY_RESUMED -> {
+                    val instances = activeInstancesByPkg.getOrPut(pkg) { HashSet(2) }
+                    instances.add(activityKey)
+                    lastResumedByPkg.getOrPut(pkg) { HashMap(4) }[activityKey] = timestampMs
+                    if (!sessionStartByPkg.containsKey(pkg)) {
+                        sessionStartByPkg[pkg] = timestampMs
+                        recordLaunch(pkg, timestampMs)
+                    }
+                }
+                UsageEventKind.ACTIVITY_PAUSED -> {
+                    val instances = activeInstancesByPkg[pkg] ?: return
+                    if (instances.remove(activityKey) && instances.isEmpty()) {
+                        activeInstancesByPkg.remove(pkg)
+                        val start = sessionStartByPkg.remove(pkg)
+                        if (start != null && timestampMs > start) {
+                            recordSpan(pkg, start, timestampMs)
+                        }
+                        lastClosedByPkg[pkg] = timestampMs
+                    }
+                }
+                UsageEventKind.ACTIVITY_STOPPED -> {
+                    val instances = activeInstancesByPkg[pkg] ?: return
+                    val lastResumed = lastResumedByPkg[pkg]?.get(activityKey) ?: Long.MIN_VALUE
+                    if ((timestampMs - lastResumed) in 0L..STOP_AFTER_RESUME_GUARD_MS) {
+                        // Delayed STOPPED from an earlier instance of the same Activity class — ignore
+                        return
+                    }
+                    if (instances.remove(activityKey) && instances.isEmpty()) {
+                        activeInstancesByPkg.remove(pkg)
+                        val start = sessionStartByPkg.remove(pkg)
+                        if (start != null && timestampMs > start) {
+                            recordSpan(pkg, start, timestampMs)
+                        }
+                        lastClosedByPkg[pkg] = timestampMs
+                    }
+                }
+                UsageEventKind.SCREEN_OFF -> Unit
+            }
+        }
+
+        fun finish(): List<AggregatedBucketStats> {
+            closeAllActive(windowEnd)
+            return List(bucketCount) { b ->
+                AggregatedBucketStats(
+                    durationMsByPkg = durByBucket[b],
+                    launchCountByPkg = launchByBucket[b]
+                )
+            }
+        }
+
+        private fun recordSpan(pkg: String, rawStart: Long, rawEnd: Long) {
             val s = maxOf(rawStart, windowStart)
             val e = minOf(rawEnd, windowEnd)
             if (e <= s) return
@@ -78,7 +146,7 @@ object UsageEventAggregator {
             }
         }
 
-        fun recordLaunch(pkg: String, ts: Long) {
+        private fun recordLaunch(pkg: String, ts: Long) {
             if (ts < windowStart || ts > windowEnd) return
             val lastClosed = lastClosedByPkg[pkg]
             if (lastClosed != null && (ts - lastClosed) in 0L..LAUNCH_DEBOUNCE_MS) {
@@ -93,7 +161,7 @@ object UsageEventAggregator {
             }
         }
 
-        fun closeAllActive(atTs: Long) {
+        private fun closeAllActive(atTs: Long) {
             for ((openPkg, start) in sessionStartByPkg) {
                 if (atTs > start) {
                     recordSpan(openPkg, start, atTs)
@@ -103,71 +171,22 @@ object UsageEventAggregator {
             sessionStartByPkg.clear()
             activeInstancesByPkg.clear()
         }
+    }
 
+    /**
+     * Aggregates [events] into `boundaries.size - 1` contiguous time buckets
+     * `[boundaries[b], boundaries[b + 1])`.
+     */
+    fun aggregateIntoBuckets(
+        events: Iterable<UsageEventSample>,
+        boundaries: LongArray,
+        excludedPackages: Set<String> = emptySet(),
+        allowedPackages: Set<String> = emptySet()
+    ): List<AggregatedBucketStats> {
+        val acc = BucketAccumulator(boundaries, excludedPackages, allowedPackages)
         for (ev in events) {
-            val ts = ev.timestampMs
-            if (ts > windowEnd) continue
-
-            if (ev.kind == UsageEventKind.SCREEN_OFF) {
-                closeAllActive(ts)
-                continue
-            }
-
-            val pkg = ev.packageName ?: continue
-            if (pkg in excludedPackages) continue
-            if (allowedPackages.isNotEmpty() && pkg !in allowedPackages) continue
-
-            when (ev.kind) {
-                UsageEventKind.ACTIVITY_RESUMED -> {
-                    val instances = activeInstancesByPkg.getOrPut(pkg) { HashSet(2) }
-                    instances.add(ev.activityKey)
-                    lastResumedByPkgActivity["$pkg/${ev.activityKey}"] = ts
-                    if (!sessionStartByPkg.containsKey(pkg)) {
-                        sessionStartByPkg[pkg] = ts
-                        recordLaunch(pkg, ts)
-                    }
-                }
-                UsageEventKind.ACTIVITY_PAUSED -> {
-                    val instances = activeInstancesByPkg[pkg] ?: continue
-                    val removed = instances.remove(ev.activityKey)
-                    if (removed && instances.isEmpty()) {
-                        activeInstancesByPkg.remove(pkg)
-                        val start = sessionStartByPkg.remove(pkg)
-                        if (start != null && ts > start) {
-                            recordSpan(pkg, start, ts)
-                        }
-                        lastClosedByPkg[pkg] = ts
-                    }
-                }
-                UsageEventKind.ACTIVITY_STOPPED -> {
-                    val instances = activeInstancesByPkg[pkg] ?: continue
-                    val lastResumed = lastResumedByPkgActivity["$pkg/${ev.activityKey}"] ?: Long.MIN_VALUE
-                    if ((ts - lastResumed) in 0L..STOP_AFTER_RESUME_GUARD_MS) {
-                        // Delayed STOPPED from an earlier instance of the same Activity class — ignore
-                        continue
-                    }
-                    val removed = instances.remove(ev.activityKey)
-                    if (removed && instances.isEmpty()) {
-                        activeInstancesByPkg.remove(pkg)
-                        val start = sessionStartByPkg.remove(pkg)
-                        if (start != null && ts > start) {
-                            recordSpan(pkg, start, ts)
-                        }
-                        lastClosedByPkg[pkg] = ts
-                    }
-                }
-                UsageEventKind.SCREEN_OFF -> Unit
-            }
+            acc.onEvent(ev.packageName, ev.activityKey, ev.timestampMs, ev.kind)
         }
-
-        // Close any session still in the foreground right now at windowEnd
-        closeAllActive(windowEnd)
-
-        return List(bucketCount) { b ->
-            AggregatedBucketStats(
-                durationMsByPkg = durByBucket[b],
-                launchCountByPkg = launchByBucket[b]
-            )
-        }
+        return acc.finish()
     }
 }

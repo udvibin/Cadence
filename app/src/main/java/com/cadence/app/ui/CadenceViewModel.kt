@@ -11,6 +11,7 @@ import com.cadence.app.data.db.LockProfileWithDetails
 import com.cadence.app.data.db.ScheduleWindowEntity
 import com.cadence.app.domain.AppLockStatus
 import com.cadence.app.domain.AppThemeMode
+import com.cadence.app.domain.AppUsageStat
 import com.cadence.app.domain.DailyScreenTimeSummary
 import com.cadence.app.domain.GlobalSettings
 import com.cadence.app.domain.InstalledAppInfo
@@ -18,6 +19,7 @@ import com.cadence.app.domain.PermissionHealth
 import com.cadence.app.domain.ReminderMode
 import com.cadence.app.domain.WeeklyScreenTimeReport
 import com.cadence.app.util.PermissionChecker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class CadenceViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -53,13 +56,23 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
 
-    private val _todaySummary = MutableStateFlow<DailyScreenTimeSummary?>(null)
+    private val _todaySummary = MutableStateFlow(container.screenTime.getCachedTodaySummary())
     val todaySummary: StateFlow<DailyScreenTimeSummary?> = _todaySummary.asStateFlow()
+
+    @Volatile
+    private var todayStatsByPkg: Map<String, AppUsageStat> =
+        _todaySummary.value?.appStats?.associateBy { it.packageName }.orEmpty()
 
     private val _weeklyReport = MutableStateFlow<WeeklyScreenTimeReport?>(null)
     val weeklyReport: StateFlow<WeeklyScreenTimeReport?> = _weeklyReport.asStateFlow()
 
-    private val _permissionHealth = MutableStateFlow(PermissionChecker.checkHealth(application))
+    private val _permissionHealth = MutableStateFlow(
+        PermissionHealth(
+            usageAccessGranted = true,
+            accessibilityEnabled = true,
+            notificationsGranted = true
+        )
+    )
     val permissionHealth: StateFlow<PermissionHealth> = _permissionHealth.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
@@ -79,11 +92,15 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshPermissionsAndScreenTime(invalidateWeekly: Boolean = false) {
-        _permissionHealth.value = PermissionChecker.checkHealth(app)
+        viewModelScope.launch {
+            _permissionHealth.value = withContext(Dispatchers.IO) {
+                PermissionChecker.checkHealth(app)
+            }
+        }
         if (invalidateWeekly) {
             lastWeeklyFetchMs = 0L
         }
-        refreshTodayFast()
+        refreshTodayFast(forceRefresh = invalidateWeekly)
     }
 
     fun refreshInstalledApps(force: Boolean = false) {
@@ -95,14 +112,16 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
     /**
      * Fast single-IPC refresh of Today's screen time + off-main-thread prefetch of top visible icons.
      */
-    fun refreshTodayFast() {
+    fun refreshTodayFast(forceRefresh: Boolean = false) {
         todayRefreshJob?.cancel()
         todayRefreshJob = viewModelScope.launch {
             val s = container.settingsStore.getCurrent()
             val summary = container.screenTime.getTodaySummary(
                 dailyResetMinute = s.dailyResetMinute,
-                excludedPackages = s.excludedScreenTimePackages
+                excludedPackages = s.excludedScreenTimePackages,
+                forceRefresh = forceRefresh
             )
+            todayStatsByPkg = summary.appStats.associateBy { it.packageName }
             _todaySummary.value = summary
             container.sessionEngine.seedDailyUsageFromSystem(
                 statsByPkg = summary.appStats.associate { it.packageName to it.totalForegroundSec },
@@ -140,7 +159,7 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshScreenTime() {
         lastWeeklyFetchMs = 0L
-        refreshTodayFast()
+        refreshTodayFast(forceRefresh = true)
         if (_weeklyReport.value != null) {
             ensureWeeklyReportLoaded(force = true)
         }
@@ -151,17 +170,13 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
 
     fun getTrackedUsedTodaySec(packageName: String): Int {
         val engineSec = container.sessionEngine.getDailyUsage(packageName).totalForegroundSec
-        val usageStatsSec = _todaySummary.value?.appStats
-            ?.firstOrNull { it.packageName == packageName }
-            ?.totalForegroundSec ?: 0
+        val usageStatsSec = todayStatsByPkg[packageName]?.totalForegroundSec ?: 0
         return maxOf(engineSec, usageStatsSec)
     }
 
     fun getTrackedOpensToday(packageName: String): Int {
         val engineOpens = container.sessionEngine.getDailyUsage(packageName).openCount
-        val usageStatsOpens = _todaySummary.value?.appStats
-            ?.firstOrNull { it.packageName == packageName }
-            ?.launchCount ?: 0
+        val usageStatsOpens = todayStatsByPkg[packageName]?.launchCount ?: 0
         return maxOf(engineOpens, usageStatsOpens)
     }
 

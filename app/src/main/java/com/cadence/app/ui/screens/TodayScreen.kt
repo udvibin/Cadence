@@ -118,7 +118,6 @@ fun TodayScreen(
     val settings by viewModel.settings.collectAsState()
     val rules by viewModel.rules.collectAsState()
     val profiles by viewModel.profiles.collectAsState()
-    val installedApps by viewModel.installedApps.collectAsState()
     val todaySummary by viewModel.todaySummary.collectAsState()
     val health by viewModel.permissionHealth.collectAsState()
     val revision by viewModel.engineRevision.collectAsState()
@@ -182,7 +181,7 @@ fun TodayScreen(
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             // Non-Fixed Scrolling Top Header: Refresh -> Trend Graph -> 3-dots
-            item {
+            item(key = "header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -248,7 +247,7 @@ fun TodayScreen(
             }
 
             if (!health.allCoreGranted) {
-                item {
+                item(key = "perms") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -276,7 +275,7 @@ fun TodayScreen(
             }
 
             // Architectural Clickable Donut Ring (Top 3–4 + Other + total opens)
-            item {
+            item(key = "donut") {
                 val totalToday = todaySummary?.totalForegroundSec ?: 0
                 val appStats = todaySummary?.appStats.orEmpty()
                 val totalOpens = remember(appStats) { appStats.sumOf { it.launchCount } }
@@ -316,7 +315,7 @@ fun TodayScreen(
             }
 
             // Clean single-bar Focus control (no bubbles): 1 tap toggles saved Focus settings; tap bar to edit
-            item {
+            item(key = "focus") {
                 val blockedCount = remember(settings.lockNowCustomPackages, rules, profiles) {
                     if (settings.lockNowCustomPackages.isNotEmpty()) {
                         settings.lockNowCustomPackages.size
@@ -348,7 +347,7 @@ fun TodayScreen(
             }
 
             // Apps Section directly on Warm Ivory / Midnight elevated card
-            item {
+            item(key = "apps_hdr") {
                 SectionEyebrow(
                     title = "Apps",
                     trailingText = "All apps",
@@ -356,7 +355,7 @@ fun TodayScreen(
                 )
             }
 
-            item {
+            item(key = "apps_card") {
                 CadenceCard(cornerRadius = 22.dp) {
                     if (homeAppRows.isEmpty()) {
                         Row(
@@ -394,6 +393,7 @@ fun TodayScreen(
     }
 
     if (showFocusConfigSheet) {
+        val installedApps by viewModel.installedApps.collectAsState()
         FocusConfigSheet(
             initialAllowlistMode = settings.lockNowAllowlistMode,
             initialBlockedPackages = settings.lockNowCustomPackages,

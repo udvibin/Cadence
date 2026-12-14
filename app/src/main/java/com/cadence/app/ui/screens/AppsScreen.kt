@@ -105,7 +105,7 @@ fun AllAppsScreen(
             .sortedWith(
                 compareByDescending<InstalledAppInfo> { rulesByPkg[it.packageName]?.isEnabled == true }
                     .thenByDescending { rulesByPkg.containsKey(it.packageName) }
-                    .thenBy { it.label.lowercase() }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.label }
             )
     }
 

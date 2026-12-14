@@ -65,7 +65,7 @@ object WidgetGraphics {
         segments: List<Pair<Int, Int>>,
         isFocusActive: Boolean,
         isDark: Boolean,
-        sizePx: Int = 320
+        sizePx: Int = 260
     ): Bitmap {
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)

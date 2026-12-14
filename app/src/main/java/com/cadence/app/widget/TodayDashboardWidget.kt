@@ -69,7 +69,8 @@ class TodayDashboardWidgetReceiver : AppWidgetProvider() {
                     try {
                         val app = context.applicationContext as? CadenceApp
                         app?.container?.awaitInitialHydration()
-                        app?.container?.bumpStateAndWidgets()
+                        app?.container?.screenTime?.invalidateTodayCache()
+                        app?.container?.bumpRevisionOnly()
                         WidgetUpdater.updateAll(context)
                     } finally {
                         pending.finish()

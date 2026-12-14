@@ -17,6 +17,11 @@ android {
         versionName = "1.0.0"
         resourceConfigurations += setOf("en")
 
+        ndk {
+            // Cover all modern & older ARM phones (64-bit + 32-bit) and 64-bit emulators; drop legacy 32-bit x86
+            abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -58,11 +63,20 @@ android {
                 "/META-INF/DEPENDENCIES",
                 "/META-INF/LICENSE*",
                 "/META-INF/NOTICE*",
+                "/META-INF/androidx.*",
+                "/META-INF/com.*",
                 "DebugProbesKt.bin",
-                "kotlin-tooling-metadata.json"
+                "kotlin-tooling-metadata.json",
+                "**/*.kotlin_builtins"
             )
         }
     }
+}
+
+composeCompiler {
+    // Strip Compose inspector source strings & systrace markers for smaller DEX and faster frames
+    includeSourceInformation.set(false)
+    includeTraceMarkers.set(false)
 }
 
 dependencies {

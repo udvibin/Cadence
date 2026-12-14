@@ -138,7 +138,7 @@ fun MetricsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Headline Summary
-            item {
+            item(key = "headline") {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val headingLabel = if (showWeeklyAggregate) {
                         "Last 7 days"
@@ -186,7 +186,7 @@ fun MetricsScreen(
 
             // Digital Wellbeing-Style Vertical Bar Graph on subtle elevated card
             if (weeklyReport == null) {
-                item {
+                item(key = "chart_loading") {
                     CadenceCard(cornerRadius = 20.dp) {
                         Text(
                             text = "Loading screen time…",
@@ -197,7 +197,7 @@ fun MetricsScreen(
                     }
                 }
             } else if (dailyTotals.isNotEmpty()) {
-                item {
+                item(key = "chart") {
                     CadenceCard(cornerRadius = 20.dp) {
                         DigitalWellbeingBarChart(
                             dailyTotals = dailyTotals,
@@ -213,7 +213,7 @@ fun MetricsScreen(
                 }
             }
 
-            item {
+            item(key = "apps_hdr") {
                 HorizontalDivider(color = borderCol)
                 Spacer(modifier = Modifier.height(12.dp))
                 SectionEyebrow(

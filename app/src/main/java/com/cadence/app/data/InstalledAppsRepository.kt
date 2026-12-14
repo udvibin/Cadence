@@ -3,23 +3,23 @@ package com.cadence.app.data
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.drawable.Drawable
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
 import com.cadence.app.domain.InstalledAppInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class InstalledAppsRepository(private val context: Context) {
 
     private val pm: PackageManager = context.packageManager
-    private val labelCache = LruCache<String, String>(200)
-    private val iconCache = LruCache<String, Drawable>(100)
-    private val bitmapCache = LruCache<String, ImageBitmap>(120)
-    private val widgetBitmapCache = LruCache<String, Bitmap>(24)
+    private val labelCache = LruCache<String, String>(240)
+    // Store only compact 96x96 rasterized bitmaps (avoids retaining heavy AdaptiveIconDrawables in RAM)
+    private val bitmapCache = LruCache<String, ImageBitmap>(96)
+    private val appsMutex = Mutex()
 
     @Volatile
     private var cachedApps: List<InstalledAppInfo>? = null
@@ -44,25 +44,35 @@ class InstalledAppsRepository(private val context: Context) {
             cachedApps?.let { return it }
         }
         return withContext(Dispatchers.IO) {
-            val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_LAUNCHER)
+            appsMutex.withLock {
+                if (!forceRefresh) {
+                    cachedApps?.let { return@withLock it }
+                }
+                val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                }
+                val resolved = pm.queryIntentActivities(launcherIntent, 0)
+                val seen = HashSet<String>(resolved.size)
+                val list = ArrayList<InstalledAppInfo>(resolved.size)
+                val selfPkg = context.packageName
+                for (info in resolved) {
+                    val pkg = info.activityInfo?.packageName ?: continue
+                    if (pkg == selfPkg || !seen.add(pkg)) continue
+                    val label = info.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: pkg
+                    labelCache.put(pkg, label)
+                    list.add(
+                        InstalledAppInfo(
+                            packageName = pkg,
+                            label = label,
+                            icon = null // Loaded lazily off-main-thread via loadIconBitmap()
+                        )
+                    )
+                }
+                list.sortWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+                cachedApps = list
+                cachedLaunchablePkgs = seen
+                list
             }
-            val resolved = pm.queryIntentActivities(launcherIntent, 0)
-            val seen = HashSet<String>()
-            val list = resolved.mapNotNull { info ->
-                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-                if (pkg == context.packageName || !seen.add(pkg)) return@mapNotNull null
-                val label = info.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: pkg
-                labelCache.put(pkg, label)
-                InstalledAppInfo(
-                    packageName = pkg,
-                    label = label,
-                    icon = null // Loaded lazily off-main-thread via loadIconBitmap()
-                )
-            }.sortedBy { it.label.lowercase() }
-            cachedApps = list
-            cachedLaunchablePkgs = seen
-            list
         }
     }
 
@@ -76,15 +86,6 @@ class InstalledAppsRepository(private val context: Context) {
         return resolved
     }
 
-    fun getAppIcon(packageName: String): Drawable? {
-        iconCache.get(packageName)?.let { return it }
-        val drawable = runCatching { pm.getApplicationIcon(packageName) }.getOrNull()
-        if (drawable != null) {
-            iconCache.put(packageName, drawable)
-        }
-        return drawable
-    }
-
     fun getCachedIconBitmap(packageName: String): ImageBitmap? = bitmapCache.get(packageName)
 
     suspend fun loadIconBitmap(packageName: String): ImageBitmap? {
@@ -92,26 +93,12 @@ class InstalledAppsRepository(private val context: Context) {
         return withContext(Dispatchers.IO) {
             bitmapCache.get(packageName)?.let { return@withContext it }
             val bmp = runCatching {
-                val drawable = getAppIcon(packageName) ?: return@runCatching null
-                drawable.toBitmap(width = ICON_PX, height = ICON_PX).asImageBitmap()
+                pm.getApplicationIcon(packageName)
+                    .toBitmap(width = ICON_PX, height = ICON_PX)
+                    .asImageBitmap()
             }.getOrNull()
             if (bmp != null) {
                 bitmapCache.put(packageName, bmp)
-            }
-            bmp
-        }
-    }
-
-    suspend fun loadWidgetIconBitmap(packageName: String): Bitmap? {
-        widgetBitmapCache.get(packageName)?.takeIf { !it.isRecycled }?.let { return it }
-        return withContext(Dispatchers.IO) {
-            widgetBitmapCache.get(packageName)?.takeIf { !it.isRecycled }?.let { return@withContext it }
-            val bmp = runCatching {
-                val drawable = getAppIcon(packageName) ?: return@runCatching null
-                drawable.toBitmap(width = WIDGET_ICON_PX, height = WIDGET_ICON_PX)
-            }.getOrNull()
-            if (bmp != null) {
-                widgetBitmapCache.put(packageName, bmp)
             }
             bmp
         }
@@ -123,8 +110,9 @@ class InstalledAppsRepository(private val context: Context) {
             for (pkg in packageNames) {
                 if (bitmapCache.get(pkg) != null) continue
                 runCatching {
-                    val drawable = getAppIcon(pkg) ?: return@runCatching
-                    val bmp = drawable.toBitmap(width = ICON_PX, height = ICON_PX).asImageBitmap()
+                    val bmp = pm.getApplicationIcon(pkg)
+                        .toBitmap(width = ICON_PX, height = ICON_PX)
+                        .asImageBitmap()
                     bitmapCache.put(pkg, bmp)
                 }
             }
@@ -142,6 +130,5 @@ class InstalledAppsRepository(private val context: Context) {
 
     companion object {
         private const val ICON_PX = 96
-        private const val WIDGET_ICON_PX = 64
     }
 }
