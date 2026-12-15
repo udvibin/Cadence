@@ -3,6 +3,22 @@ package com.cadence.app.domain
 import android.graphics.drawable.Drawable
 import androidx.compose.runtime.Immutable
 
+enum class EnforcementMode(val label: String, val subtitle: String) {
+    ACCESSIBILITY(
+        "Accessibility (0% polling)",
+        "Instant detection on app switch with zero background polling"
+    ),
+    BANKING_SAFE(
+        "Banking-Safe (No Accessibility)",
+        "Uses Usage Access only while screen is on — compatible with banking apps like HSBC"
+    );
+
+    companion object {
+        fun fromName(name: String?): EnforcementMode =
+            entries.firstOrNull { it.name == name } ?: ACCESSIBILITY
+    }
+}
+
 enum class AppThemeMode(val label: String) {
     SYSTEM("System"),
     DARK("Midnight Dark"),
@@ -76,10 +92,18 @@ data class AppUsageStat(
 )
 
 @Immutable
+data class DayBarSegment(
+    val packageName: String?,
+    val seconds: Int
+)
+
+@Immutable
 data class DayUsageTotal(
     val dateKey: String,
     val dayLabel: String,
-    val totalForegroundSec: Int
+    val totalForegroundSec: Int,
+    val totalOpens: Int = 0,
+    val topSegments: List<DayBarSegment> = emptyList()
 )
 
 @Immutable
@@ -97,7 +121,31 @@ data class WeeklyScreenTimeReport(
     val percentDeltaVsLastWeek: Int?, // null if no previous data
     val dailyTotals: List<DayUsageTotal>,
     val topApps: List<AppUsageStat>,
-    val perDayAppStats: Map<String, List<AppUsageStat>> = emptyMap()
+    val perDayAppStats: Map<String, List<AppUsageStat>> = emptyMap(),
+    val peakHour: Int? = null,
+    val totalOpens: Int = 0,
+    val dailyAverageOpens: Int = 0,
+    val mostOpenedApp: AppUsageStat? = null
+)
+
+@Immutable
+data class AppDayDetail(
+    val dateKey: String,
+    val dayOfMonth: Int,
+    val dayLabel: String,
+    val totalForegroundSec: Int,
+    val totalOpens: Int,
+    val hourlySec: List<Int>,
+    val hourlyOpens: List<Int>
+)
+
+@Immutable
+data class AppDetailReport(
+    val packageName: String,
+    val label: String,
+    val days: List<AppDayDetail>,
+    val weeklyTotalSec: Int,
+    val weeklyTotalOpens: Int
 )
 
 @Immutable
@@ -128,25 +176,35 @@ data class GlobalSettings(
     val excludedScreenTimePackages: Set<String> = emptySet(),
     val pinnedWidgetPackages: List<String> = emptyList(),
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    val onboardingCompleted: Boolean = false
+    val onboardingCompleted: Boolean = false,
+    val enforcementMode: EnforcementMode = EnforcementMode.ACCESSIBILITY
 )
 
 @Immutable
 data class PermissionHealth(
     val usageAccessGranted: Boolean,
     val accessibilityEnabled: Boolean,
-    val notificationsGranted: Boolean
+    val notificationsGranted: Boolean,
+    val overlayGranted: Boolean = false,
+    val enforcementMode: EnforcementMode = EnforcementMode.ACCESSIBILITY
 ) {
     val allCoreGranted: Boolean
-        get() = usageAccessGranted && accessibilityEnabled
+        get() = usageAccessGranted &&
+            (enforcementMode == EnforcementMode.BANKING_SAFE || accessibilityEnabled)
 
     val allGranted: Boolean
-        get() = usageAccessGranted && accessibilityEnabled && notificationsGranted
+        get() = allCoreGranted && notificationsGranted
 
     val grantedCount: Int
-        get() = (if (usageAccessGranted) 1 else 0) +
-            (if (accessibilityEnabled) 1 else 0) +
-            (if (notificationsGranted) 1 else 0)
+        get() = if (enforcementMode == EnforcementMode.BANKING_SAFE) {
+            (if (usageAccessGranted) 1 else 0) +
+                (if (overlayGranted) 1 else 0) +
+                (if (notificationsGranted) 1 else 0)
+        } else {
+            (if (usageAccessGranted) 1 else 0) +
+                (if (accessibilityEnabled) 1 else 0) +
+                (if (notificationsGranted) 1 else 0)
+        }
 }
 
 fun formatDurationShort(totalSec: Int): String {

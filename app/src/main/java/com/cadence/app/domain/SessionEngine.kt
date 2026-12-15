@@ -260,6 +260,14 @@ class SessionEngine(
         return false
     }
 
+    @Synchronized
+    fun onClockOrDateChanged() {
+        checkDailyRolloverLocked()
+        isLockNowActiveAndUnexpiredLocked()
+        reevaluateCurrentForeground()
+        callback.onStateChanged()
+    }
+
     /**
      * Called when AccessibilityService observes a new foreground app package.
      */
@@ -883,11 +891,25 @@ class SessionEngine(
     private fun checkDailyRolloverLocked() {
         val newKey = computeDateKey(clock.epochMs(), settings.dailyResetMinute)
         if (newKey != currentDateKey) {
+            val activePkg = activePackage
+            if (activePkg != null) {
+                val outgoingElapsed = currentActiveElapsedSecLocked()
+                if (outgoingElapsed > 0) {
+                    val updatedUsage = (usageByPkg[activePkg] ?: DailyUsageEntity(currentDateKey, activePkg)).copy(
+                        totalForegroundSec = activeDailyBaseSec + outgoingElapsed
+                    )
+                    callback.onPersistUsage(updatedUsage)
+                }
+            }
             currentDateKey = newKey
             usageByPkg.clear()
-            if (activePackage != null) {
+            pauseApprovedUntilElapsedMs.clear()
+            firedRemindersForCurrentSegment.clear()
+            if (activePkg != null) {
+                activeSessionStartElapsedMs = clock.elapsedRealtimeMs()
                 activeDailyBaseSec = 0
             }
+            callback.onStateChanged()
         }
     }
 

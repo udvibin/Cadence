@@ -243,5 +243,19 @@
             android:layout_gravity="center"
             android:contentDescription="Refresh"
             android:src="@drawable/ic_cadence_refresh" />
+
+        <ProgressBar
+            android:id="@+id/pb_refresh"
+            android:layout_width="15dp"
+            android:layout_height="15dp"
+            android:layout_gravity="center"
+            android:indeterminate="true"
+            android:indeterminateDrawable="@drawable/avd_refresh_spin"
+            android:indeterminateOnly="true"
+            android:maxWidth="32dp"
+            android:maxHeight="32dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:visibility="gone" />
     </FrameLayout>
 </FrameLayout>

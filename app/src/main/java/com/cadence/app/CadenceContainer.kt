@@ -12,6 +12,7 @@ import com.cadence.app.data.db.CadenceDatabase
 import com.cadence.app.data.db.DailyUsageEntity
 import com.cadence.app.data.prefs.CadenceSettingsStore
 import com.cadence.app.domain.AppLockStatus
+import com.cadence.app.domain.EnforcementMode
 import com.cadence.app.domain.EngineCallback
 import com.cadence.app.domain.EngineClock
 import com.cadence.app.domain.GlobalSettings
@@ -21,6 +22,7 @@ import com.cadence.app.domain.SessionEngine
 import com.cadence.app.domain.TimerScheduler
 import com.cadence.app.service.AlarmScheduler
 import com.cadence.app.service.CadenceAccessibilityService
+import com.cadence.app.service.CadenceMonitorService
 import com.cadence.app.service.LockNowTileService
 import com.cadence.app.service.ReminderManager
 import com.cadence.app.widget.WidgetUpdater
@@ -97,9 +99,11 @@ class CadenceContainer(private val appContext: Context) {
             override fun onEnforceLock(packageName: String, status: AppLockStatus) {
                 reminderManager.clearReminder(packageName)
                 reminderManager.vibrateLockConfirmation()
-                val service = CadenceAccessibilityService.current()
-                if (service != null) {
-                    service.launchBlockScreen(packageName, status)
+                val a11yService = CadenceAccessibilityService.current()
+                if (a11yService != null) {
+                    a11yService.launchBlockScreen(packageName, status)
+                } else {
+                    CadenceMonitorService.current()?.launchBlockScreen(packageName, status)
                 }
                 bumpStateAndWidgets()
             }
@@ -110,11 +114,20 @@ class CadenceContainer(private val appContext: Context) {
                 pauseDurationSec: Int
             ) {
                 reminderManager.vibrateGentlePulse()
-                CadenceAccessibilityService.current()?.launchMindfulPauseScreen(
-                    targetPackage = packageName,
-                    openCountToday = openCountToday,
-                    pauseDurationSec = pauseDurationSec
-                )
+                val a11yService = CadenceAccessibilityService.current()
+                if (a11yService != null) {
+                    a11yService.launchMindfulPauseScreen(
+                        targetPackage = packageName,
+                        openCountToday = openCountToday,
+                        pauseDurationSec = pauseDurationSec
+                    )
+                } else {
+                    CadenceMonitorService.current()?.launchMindfulPauseScreen(
+                        targetPackage = packageName,
+                        openCountToday = openCountToday,
+                        pauseDurationSec = pauseDurationSec
+                    )
+                }
             }
 
             override fun onTriggerReminder(
@@ -196,7 +209,7 @@ class CadenceContainer(private val appContext: Context) {
             hydratedDeferred.complete(Unit)
             observeLiveChanges()
 
-            // Schedule alarms & Focus notification immediately
+            // Schedule alarms, Focus notification & Banking-Safe monitor immediately
             alarmScheduler.scheduleWeeklySummary(
                 enabled = settings.weeklySummaryEnabled,
                 isoDayOfWeek = settings.weeklySummaryDayOfWeek,
@@ -207,7 +220,14 @@ class CadenceContainer(private val appContext: Context) {
                 if (settings.lockNowActive) settings.lockNowUntilEpochMs else null
             )
             syncFocusNotification(settings)
+            syncMonitorService(settings)
             rescheduleNextScheduleAlarm()
+            if (settings.lockNowActive) {
+                launch {
+                    WidgetUpdater.updateAll(appContext)
+                    LockNowTileService.requestListeningUpdate(appContext)
+                }
+            }
 
             // Run slower PackageManager + UsageStatsManager seeding + 30-day DB prune off the critical startup path
             launch {
@@ -251,6 +271,7 @@ class CadenceContainer(private val appContext: Context) {
                 sessionEngine.updateSettings(s)
                 alarmScheduler.scheduleLockNowExpiry(if (s.lockNowActive) s.lockNowUntilEpochMs else null)
                 syncFocusNotification(s)
+                syncMonitorService(s)
                 bumpStateAndWidgets()
             }
         }
@@ -258,6 +279,7 @@ class CadenceContainer(private val appContext: Context) {
             database.appRuleDao().observeAll().drop(1).collect { rules ->
                 sessionEngine.updateRules(rules)
                 disableLockNowIfNoTargets()
+                syncMonitorService()
                 bumpStateAndWidgets()
             }
         }
@@ -268,6 +290,7 @@ class CadenceContainer(private val appContext: Context) {
             ) { profiles, perApp -> profiles to perApp }.drop(1).collect { (profiles, perApp) ->
                 sessionEngine.updateSchedules(profiles, perApp)
                 disableLockNowIfNoTargets()
+                syncMonitorService()
                 val nextMs = ScheduleEvaluator.nextGlobalScheduleTransitionEpochMs(
                     profiles = profiles,
                     perAppWindows = perApp,
@@ -382,6 +405,7 @@ class CadenceContainer(private val appContext: Context) {
         alarmScheduler.scheduleLockNowExpiry(null)
         reminderManager.cancelFocusSessionNotification()
         sessionEngine.updateSettings(currentSettingsSnapshot)
+        syncMonitorService(currentSettingsSnapshot)
         if (syncWidgets) {
             synchronized(widgetLock) { widgetUpdateJob?.cancel() }
             _engineRevision.value = _engineRevision.value + 1L
@@ -445,7 +469,10 @@ class CadenceContainer(private val appContext: Context) {
         alarmScheduler.scheduleLockNowExpiry(nextUntil)
         sessionEngine.updateSettings(currentSettingsSnapshot)
         syncFocusNotification(currentSettingsSnapshot)
+        syncMonitorService(currentSettingsSnapshot)
         if (nextActive) {
+            CadenceAccessibilityService.current()?.resetLastHandledPackage()
+            CadenceMonitorService.current()?.resetLastForegroundPackage()
             sessionEngine.reevaluateCurrentForeground()
         }
         if (syncWidgets) {
@@ -472,6 +499,7 @@ class CadenceContainer(private val appContext: Context) {
                 lockNowStartedAtEpochMs = null
             )
             sessionEngine.updateSettings(currentSettingsSnapshot)
+            syncMonitorService(currentSettingsSnapshot)
             bumpStateAndWidgets()
         }
     }
@@ -493,12 +521,66 @@ class CadenceContainer(private val appContext: Context) {
         rescheduleNextScheduleAlarm()
         val s = settingsStore.getCurrent()
         syncFocusNotification(s)
+        syncMonitorService(s)
         alarmScheduler.scheduleWeeklySummary(
             enabled = s.weeklySummaryEnabled,
             isoDayOfWeek = s.weeklySummaryDayOfWeek,
             hour = s.weeklySummaryHour,
             minute = s.weeklySummaryMinute
         )
+    }
+
+    /**
+     * Handles midnight 12:00 AM rollover, device unlock, or system clock change cleanly:
+     * NEVER kills an unexpired or indefinite Focus session; re-posts notifications & widgets
+     * and resets today's usage bucket to the new logical date.
+     */
+    suspend fun onDateOrClockChanged() {
+        awaitInitialHydration()
+        clearExpiredLockNowIfNeeded()
+        val s = settingsStore.getCurrent()
+        screenTime.invalidateTodayCache()
+        sessionEngine.onClockOrDateChanged()
+        alarmScheduler.scheduleLockNowExpiry(if (s.lockNowActive) s.lockNowUntilEpochMs else null)
+        rescheduleNextScheduleAlarm()
+        syncFocusNotification(s)
+        syncMonitorService(s)
+        WidgetUpdater.updateAll(appContext)
+        LockNowTileService.requestListeningUpdate(appContext)
+    }
+
+    fun onDateOrClockChangedAsync() {
+        scope.launch { onDateOrClockChanged() }
+    }
+
+    suspend fun setEnforcementMode(mode: EnforcementMode) {
+        awaitInitialHydration()
+        settingsStore.setEnforcementMode(mode)
+        if (mode == EnforcementMode.BANKING_SAFE) {
+            CadenceAccessibilityService.current()?.pauseForBanking()
+        }
+        val s = settingsStore.getCurrent()
+        currentSettingsSnapshot = s
+        syncMonitorService(s)
+    }
+
+    suspend fun syncMonitorService(settings: GlobalSettings = currentSettingsSnapshot) {
+        if (settings.enforcementMode != EnforcementMode.BANKING_SAFE) {
+            runCatching { CadenceMonitorService.stop(appContext) }
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        val focusRunning = settings.lockNowActive &&
+            (settings.lockNowUntilEpochMs == null || settings.lockNowUntilEpochMs > nowMs)
+        val hasEnabledRules = database.appRuleDao().getAll().any { it.isEnabled }
+        val hasEnabledProfiles = database.lockProfileDao().getAllWithDetails()
+            .any { it.profile.isEnabled && it.apps.isNotEmpty() }
+        val hasPerAppSchedules = database.scheduleWindowDao().getAllPerApp().any { it.isEnabled }
+        if (focusRunning || hasEnabledRules || hasEnabledProfiles || hasPerAppSchedules) {
+            runCatching { CadenceMonitorService.start(appContext) }
+        } else {
+            runCatching { CadenceMonitorService.stop(appContext) }
+        }
     }
 
     private var widgetUpdateJob: Job? = null

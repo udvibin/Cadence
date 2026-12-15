@@ -22,30 +22,30 @@ data class AggregatedBucketStats(
 /**
  * Pure-Kotlin UsageEvents foreground-time reconstructor matching Android Digital Wellbeing semantics:
  * - Tracks active activities per (packageName, activityKey) so a delayed ACTIVITY_STOPPED from a
- *   previously paused Activity inside multi-activity apps (e.g. Instagram Feed -> Reels/Stories/DMs)
- *   NEVER prematurely kills the newly resumed Activity's foreground timer.
+ *   previously paused Activity inside multi-activity apps NEVER prematurely kills the newly resumed timer.
  * - Zero per-event object or concatenated-string allocations via [BucketAccumulator.onEvent].
- * - Supports a pre-window lookback (e.g. 2h before midnight) whose spans are clamped accurately
- *   into contiguous [boundaries[i], boundaries[i + 1]) buckets.
- * - Closes all active sessions cleanly on SCREEN_NON_INTERACTIVE / KEYGUARD_SHOWN / DEVICE_SHUTDOWN.
+ * - Supports optional hour-of-day distribution tracking over `[hourBoundaries[0], hourBoundaries.last()]`
+ *   in the same single pass with zero extra IPC.
  */
 object UsageEventAggregator {
 
     private const val LAUNCH_DEBOUNCE_MS = 3_000L
-    // A delayed ACTIVITY_STOPPED from an earlier instance of the same Activity class typically
-    // fires 100–800ms after the new instance's ACTIVITY_RESUMED; ignore STOPPED inside this window.
     private const val STOP_AFTER_RESUME_GUARD_MS = 2_500L
 
-    /**
-     * Streaming zero-allocation accumulator for Android's [android.app.usage.UsageEvents] loop.
-     */
     class BucketAccumulator(
         private val boundaries: LongArray,
         private val excludedPackages: Set<String> = emptySet(),
-        private val allowedPackages: Set<String> = emptySet()
+        private val allowedPackages: Set<String> = emptySet(),
+        private val hourBoundaries: LongArray? = null,
+        private val hourlyTotalsMs: LongArray? = null
     ) {
         init {
             require(boundaries.size >= 2) { "Need at least 2 boundaries (start, end)" }
+            if (hourBoundaries != null && hourlyTotalsMs != null) {
+                require(hourBoundaries.size >= 2 && hourlyTotalsMs.size == 24) {
+                    "Expected hourBoundaries >= 2 and 24-element hourlyTotalsMs"
+                }
+            }
         }
 
         private val bucketCount = boundaries.size - 1
@@ -55,7 +55,6 @@ object UsageEventAggregator {
         private val durByBucket = Array(bucketCount) { HashMap<String, Long>(32) }
         private val launchByBucket = Array(bucketCount) { HashMap<String, Int>(32) }
 
-        // Nested maps avoid per-event "$pkg/$activityKey" StringBuilder allocations across 30k+ events
         private val activeInstancesByPkg = HashMap<String, HashSet<String>>(16)
         private val lastResumedByPkg = HashMap<String, HashMap<String, Long>>(32)
         private val sessionStartByPkg = HashMap<String, Long>(16)
@@ -103,7 +102,6 @@ object UsageEventAggregator {
                     val instances = activeInstancesByPkg[pkg] ?: return
                     val lastResumed = lastResumedByPkg[pkg]?.get(activityKey) ?: Long.MIN_VALUE
                     if ((timestampMs - lastResumed) in 0L..STOP_AFTER_RESUME_GUARD_MS) {
-                        // Delayed STOPPED from an earlier instance of the same Activity class — ignore
                         return
                     }
                     if (instances.remove(activityKey) && instances.isEmpty()) {
@@ -133,15 +131,37 @@ object UsageEventAggregator {
             val s = maxOf(rawStart, windowStart)
             val e = minOf(rawEnd, windowEnd)
             if (e <= s) return
-            for (b in 0 until bucketCount) {
+
+            // Binary-search starting bucket for O(log N) lookup on 168-bucket hourly sweeps
+            var b = findBucketIndex(boundaries, bucketCount, s)
+            while (b < bucketCount) {
                 val bStart = boundaries[b]
                 val bEnd = boundaries[b + 1]
                 if (e <= bStart) break
-                if (s >= bEnd) continue
                 val overlap = minOf(e, bEnd) - maxOf(s, bStart)
                 if (overlap > 0L) {
                     val map = durByBucket[b]
                     map[pkg] = (map[pkg] ?: 0L) + overlap
+                }
+                if (e <= bEnd) break
+                b++
+            }
+
+            val hBounds = hourBoundaries
+            val hTotals = hourlyTotalsMs
+            if (hBounds != null && hTotals != null && e > hBounds[0] && s < hBounds[hBounds.lastIndex]) {
+                val hCount = hBounds.size - 1
+                var hb = findBucketIndex(hBounds, hCount, maxOf(s, hBounds[0]))
+                while (hb < hCount) {
+                    val hStart = hBounds[hb]
+                    val hEnd = hBounds[hb + 1]
+                    if (e <= hStart) break
+                    val overlap = minOf(e, hEnd) - maxOf(s, hStart)
+                    if (overlap > 0L) {
+                        hTotals[hb % 24] += overlap
+                    }
+                    if (e <= hEnd) break
+                    hb++
                 }
             }
         }
@@ -150,15 +170,11 @@ object UsageEventAggregator {
             if (ts < windowStart || ts > windowEnd) return
             val lastClosed = lastClosedByPkg[pkg]
             if (lastClosed != null && (ts - lastClosed) in 0L..LAUNCH_DEBOUNCE_MS) {
-                return // Same app visit transitioning between two internal Activities
+                return
             }
-            for (b in 0 until bucketCount) {
-                if (ts < boundaries[b + 1] || b == bucketCount - 1) {
-                    val map = launchByBucket[b]
-                    map[pkg] = (map[pkg] ?: 0) + 1
-                    break
-                }
-            }
+            val b = findBucketIndex(boundaries, bucketCount, ts)
+            val map = launchByBucket[b]
+            map[pkg] = (map[pkg] ?: 0) + 1
         }
 
         private fun closeAllActive(atTs: Long) {
@@ -171,12 +187,22 @@ object UsageEventAggregator {
             sessionStartByPkg.clear()
             activeInstancesByPkg.clear()
         }
+
+        private fun findBucketIndex(bounds: LongArray, count: Int, ts: Long): Int {
+            var lo = 0
+            var hi = count - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                when {
+                    ts < bounds[mid] -> hi = mid - 1
+                    ts >= bounds[mid + 1] -> lo = mid + 1
+                    else -> return mid
+                }
+            }
+            return count - 1
+        }
     }
 
-    /**
-     * Aggregates [events] into `boundaries.size - 1` contiguous time buckets
-     * `[boundaries[b], boundaries[b + 1])`.
-     */
     fun aggregateIntoBuckets(
         events: Iterable<UsageEventSample>,
         boundaries: LongArray,

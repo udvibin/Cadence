@@ -24,6 +24,7 @@ import com.cadence.app.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private data class WidgetAppSlice(
@@ -67,11 +68,22 @@ class TodayDashboardWidgetReceiver : AppWidgetProvider() {
                 val pending = goAsync()
                 widgetScope.launch {
                     try {
+                        val manager = AppWidgetManager.getInstance(context)
+                        val ids = manager.getAppWidgetIds(
+                            ComponentName(context, TodayDashboardWidgetReceiver::class.java)
+                        )
                         val app = context.applicationContext as? CadenceApp
                         app?.container?.awaitInitialHydration()
+                        if (ids.isNotEmpty()) {
+                            updateWidgets(context, manager, ids, isRefreshing = true)
+                        }
                         app?.container?.screenTime?.invalidateTodayCache()
                         app?.container?.bumpRevisionOnly()
-                        WidgetUpdater.updateAll(context)
+                        delay(650L)
+                        if (ids.isNotEmpty()) {
+                            updateWidgets(context, manager, ids, isRefreshing = false)
+                        }
+                        QuickLockWidgetReceiver.updateAll(context)
                     } finally {
                         pending.finish()
                     }
@@ -136,7 +148,8 @@ class TodayDashboardWidgetReceiver : AppWidgetProvider() {
         private suspend fun updateWidgets(
             context: Context,
             manager: AppWidgetManager,
-            appWidgetIds: IntArray
+            appWidgetIds: IntArray,
+            isRefreshing: Boolean = false
         ) {
             val container = (context.applicationContext as? CadenceApp)?.container
             val settings = if (container != null) {
@@ -198,7 +211,8 @@ class TodayDashboardWidgetReceiver : AppWidgetProvider() {
                 sliceColors = sliceColors,
                 isFocusActive = isFocusActive,
                 focusRemainingSec = focusRemainingSec,
-                isDark = isDark
+                isDark = isDark,
+                isRefreshing = isRefreshing
             )
             val tallRv = buildWideRemoteViews(
                 context = context,
@@ -208,7 +222,8 @@ class TodayDashboardWidgetReceiver : AppWidgetProvider() {
                 sliceColors = sliceColors,
                 isFocusActive = isFocusActive,
                 focusRemainingSec = focusRemainingSec,
-                isDark = isDark
+                isDark = isDark,
+                isRefreshing = isRefreshing
             )
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -245,7 +260,8 @@ class TodayDashboardWidgetReceiver : AppWidgetProvider() {
             sliceColors: IntArray,
             isFocusActive: Boolean,
             focusRemainingSec: Int?,
-            isDark: Boolean
+            isDark: Boolean,
+            isRefreshing: Boolean = false
         ): RemoteViews {
             val rv = RemoteViews(context.packageName, layoutRes)
 
@@ -349,9 +365,11 @@ class TodayDashboardWidgetReceiver : AppWidgetProvider() {
             rv.setTextViewText(R.id.btn_focus, if (isFocusActive) "End" else "Focus")
             rv.setTextColor(R.id.btn_focus, focusBtnFg)
 
-            // Corner refresh button
+            // Corner refresh button (shows fluid spinning animation during refresh)
             rv.setInt(R.id.btn_refresh, "setBackgroundResource", refreshBgRes)
             rv.setInt(R.id.iv_refresh, "setColorFilter", refreshTint)
+            rv.setViewVisibility(R.id.iv_refresh, if (isRefreshing) View.GONE else View.VISIBLE)
+            rv.setViewVisibility(R.id.pb_refresh, if (isRefreshing) View.VISIBLE else View.GONE)
 
             // Click actions
             rv.setOnClickPendingIntent(R.id.widget_root, openHomePendingIntent(context, 100))

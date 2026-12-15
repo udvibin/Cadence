@@ -105,4 +105,27 @@ class ScreenTimeAggregatorTest {
         )
         assertEquals(30_000L, buckets[0].durationMsByPkg[yt])
     }
+
+    @Test
+    fun hourlyAggregationSplitsMultiHourSessionAndTracksPeakHour() {
+        val x = "com.twitter.android"
+        val h0 = 36_000_000L // arbitrary top-of-hour 0
+        val hourBounds = LongArray(25) { idx -> h0 + idx * 3_600_000L }
+        val hourlyTotals = LongArray(24)
+
+        val acc = UsageEventAggregator.BucketAccumulator(
+            boundaries = longArrayOf(hourBounds[0], hourBounds[24]),
+            hourBoundaries = hourBounds,
+            hourlyTotalsMs = hourlyTotals
+        )
+        // Session from 00:45:00 to 01:30:00 (15m in hour 0, 30m in hour 1)
+        acc.onEvent(x, "Home", h0 + 45 * 60_000L, UsageEventKind.ACTIVITY_RESUMED)
+        acc.onEvent(x, "Home", h0 + 90 * 60_000L, UsageEventKind.ACTIVITY_PAUSED)
+        val res = acc.finish()
+
+        assertEquals(45 * 60_000L, res[0].durationMsByPkg[x])
+        assertEquals(15 * 60_000L, hourlyTotals[0])
+        assertEquals(30 * 60_000L, hourlyTotals[1])
+        assertEquals(0L, hourlyTotals[2])
+    }
 }

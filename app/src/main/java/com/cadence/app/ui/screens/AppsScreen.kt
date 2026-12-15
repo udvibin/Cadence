@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cadence.app.data.db.AppRuleEntity
 import com.cadence.app.data.db.ScheduleWindowEntity
+import com.cadence.app.domain.AppSearchMatcher
 import com.cadence.app.domain.GlobalSettings
 import com.cadence.app.domain.InstalledAppInfo
 import com.cadence.app.domain.ReminderMode
@@ -94,19 +95,16 @@ fun AllAppsScreen(
     var showOnlyPaced by rememberSaveable { mutableStateOf(false) }
 
     val filtered = remember(installedApps, rulesByPkg, query, showOnlyPaced) {
-        installedApps
-            .filter { app ->
-                val matchesSearch = query.isBlank() ||
-                    app.label.contains(query, ignoreCase = true) ||
-                    app.packageName.contains(query, ignoreCase = true)
-                val matchesFilter = !showOnlyPaced || rulesByPkg.containsKey(app.packageName)
-                matchesSearch && matchesFilter
-            }
-            .sortedWith(
-                compareByDescending<InstalledAppInfo> { rulesByPkg[it.packageName]?.isEnabled == true }
-                    .thenByDescending { rulesByPkg.containsKey(it.packageName) }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.label }
-            )
+        val base = if (showOnlyPaced) {
+            installedApps.filter { rulesByPkg.containsKey(it.packageName) }
+        } else {
+            installedApps
+        }
+        AppSearchMatcher.filterAndRank(
+            apps = base,
+            query = query,
+            priorityPackages = rulesByPkg.keys
+        )
     }
 
     val borderCol = CadenceColors.cardBorder()

@@ -31,7 +31,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cadence.app.domain.AppThemeMode
 import com.cadence.app.domain.GlobalSettings
 import com.cadence.app.ui.screens.AllAppsScreen
+import com.cadence.app.ui.screens.AppDetailScreen
 import com.cadence.app.ui.screens.AppRuleEditorSheet
+import com.cadence.app.ui.screens.FocusSettingsScreen
 import com.cadence.app.ui.screens.MetricsScreen
 import com.cadence.app.ui.screens.OnboardingScreen
 import com.cadence.app.ui.screens.SchedulesScreen
@@ -93,9 +95,11 @@ class MainActivity : ComponentActivity() {
 private enum class CadenceRoute {
     HOME,
     METRICS,
+    APP_DETAIL,
     ALL_APPS,
     SCHEDULES,
-    SETTINGS
+    SETTINGS,
+    FOCUS_SETTINGS
 }
 
 @Composable
@@ -139,10 +143,16 @@ private fun CadenceRoot(
     }
 
     var route by rememberSaveable { mutableStateOf(CadenceRoute.HOME) }
+    var focusReturnRoute by rememberSaveable { mutableStateOf(CadenceRoute.HOME) }
+    var selectedDetailPackage by rememberSaveable { mutableStateOf<String?>(null) }
     var editingAppPackage by rememberSaveable { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = route != CadenceRoute.HOME) {
-        route = CadenceRoute.HOME
+        route = when (route) {
+            CadenceRoute.APP_DETAIL -> CadenceRoute.METRICS
+            CadenceRoute.FOCUS_SETTINGS -> focusReturnRoute
+            else -> CadenceRoute.HOME
+        }
     }
 
     LaunchedEffect(deepLinkTab, deepLinkPackage) {
@@ -171,13 +181,34 @@ private fun CadenceRoot(
                     onOpenMetrics = { route = CadenceRoute.METRICS },
                     onOpenAllApps = { route = CadenceRoute.ALL_APPS },
                     onOpenSchedules = { route = CadenceRoute.SCHEDULES },
-                    onOpenSettings = { route = CadenceRoute.SETTINGS }
+                    onOpenSettings = { route = CadenceRoute.SETTINGS },
+                    onOpenFocusSettings = {
+                        focusReturnRoute = CadenceRoute.HOME
+                        route = CadenceRoute.FOCUS_SETTINGS
+                    }
                 )
                 CadenceRoute.METRICS -> MetricsScreen(
                     viewModel = viewModel,
                     onBack = { route = CadenceRoute.HOME },
-                    onEditApp = { pkg -> editingAppPackage = pkg }
+                    onEditApp = { pkg -> editingAppPackage = pkg },
+                    onOpenAppDetail = { pkg ->
+                        selectedDetailPackage = pkg
+                        route = CadenceRoute.APP_DETAIL
+                    }
                 )
+                CadenceRoute.APP_DETAIL -> {
+                    val pkg = selectedDetailPackage
+                    if (pkg != null) {
+                        AppDetailScreen(
+                            packageName = pkg,
+                            viewModel = viewModel,
+                            onBack = { route = CadenceRoute.METRICS },
+                            onEditApp = { p -> editingAppPackage = p }
+                        )
+                    } else {
+                        route = CadenceRoute.METRICS
+                    }
+                }
                 CadenceRoute.ALL_APPS -> AllAppsScreen(
                     viewModel = viewModel,
                     onBack = { route = CadenceRoute.HOME },
@@ -185,11 +216,19 @@ private fun CadenceRoot(
                 )
                 CadenceRoute.SCHEDULES -> SchedulesScreen(
                     viewModel = viewModel,
-                    onBack = { route = CadenceRoute.HOME }
+                    onBack = { route = CadenceRoute.HOME },
+                    onOpenFocusSettings = {
+                        focusReturnRoute = CadenceRoute.SCHEDULES
+                        route = CadenceRoute.FOCUS_SETTINGS
+                    }
                 )
                 CadenceRoute.SETTINGS -> SettingsScreen(
                     viewModel = viewModel,
                     onBack = { route = CadenceRoute.HOME }
+                )
+                CadenceRoute.FOCUS_SETTINGS -> FocusSettingsScreen(
+                    viewModel = viewModel,
+                    onBack = { route = focusReturnRoute }
                 )
             }
         }

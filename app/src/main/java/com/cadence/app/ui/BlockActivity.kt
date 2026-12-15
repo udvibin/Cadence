@@ -182,7 +182,7 @@ class BlockActivity : ComponentActivity() {
         val canEmergency = intent?.getBooleanExtra(EXTRA_CAN_EMERGENCY, false) ?: false
         val remainingPasses = intent?.getIntExtra(EXTRA_PASSES, 0) ?: 0
         val openCount = intent?.getIntExtra(EXTRA_OPEN_COUNT, 11) ?: 11
-        val pauseSec = intent?.getIntExtra(EXTRA_PAUSE_SEC, 4)?.coerceIn(3, 10) ?: 4
+        val pauseSec = intent?.getIntExtra(EXTRA_PAUSE_SEC, 5)?.coerceIn(3, 10) ?: 5
         return BlockPayload(
             isMindfulPause = isPause,
             targetPackage = targetPackage,

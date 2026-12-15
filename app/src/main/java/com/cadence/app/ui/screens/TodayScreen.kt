@@ -15,46 +15,32 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,7 +54,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cadence.app.data.db.AppRuleEntity
 import com.cadence.app.domain.AppLockStatus
-import com.cadence.app.domain.InstalledAppInfo
 import com.cadence.app.domain.LockReason
 import com.cadence.app.domain.formatDurationClock
 import com.cadence.app.domain.formatDurationShort
@@ -76,12 +61,11 @@ import com.cadence.app.ui.CadenceViewModel
 import com.cadence.app.ui.components.AppIconView
 import com.cadence.app.ui.components.CadenceCard
 import com.cadence.app.ui.components.CadenceIcons
-import com.cadence.app.ui.components.HapticDurationPickerDialog
-import com.cadence.app.ui.components.HapticPickerMode
 import com.cadence.app.ui.components.PacingPillBar
 import com.cadence.app.ui.components.RingSegment
 import com.cadence.app.ui.components.ScreenTimeDonutRing
 import com.cadence.app.ui.components.SectionEyebrow
+import com.cadence.app.ui.components.SpinningRefreshButton
 import com.cadence.app.ui.components.UltraFocusParticlesBackground
 import com.cadence.app.ui.theme.CadenceColors
 import com.cadence.app.ui.theme.TabularNumStyle
@@ -113,7 +97,8 @@ fun TodayScreen(
     onOpenMetrics: () -> Unit,
     onOpenAllApps: () -> Unit,
     onOpenSchedules: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenFocusSettings: () -> Unit
 ) {
     val settings by viewModel.settings.collectAsState()
     val rules by viewModel.rules.collectAsState()
@@ -123,7 +108,6 @@ fun TodayScreen(
     val revision by viewModel.engineRevision.collectAsState()
 
     var menuExpanded by remember { mutableStateOf(false) }
-    var showFocusConfigSheet by remember { mutableStateOf(false) }
 
     val rulesByPkg = remember(rules) { rules.associateBy { it.packageName } }
 
@@ -200,13 +184,11 @@ fun TodayScreen(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { viewModel.refreshPermissionsAndScreenTime(invalidateWeekly = true) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Refresh screen time",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        SpinningRefreshButton(
+                            onRefresh = { viewModel.refreshPermissionsAndScreenTime(invalidateWeekly = true) },
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            contentDescription = "Refresh screen time"
+                        )
                         IconButton(onClick = onOpenMetrics) {
                             Icon(
                                 imageVector = CadenceIcons.BarChart,
@@ -337,12 +319,12 @@ fun TodayScreen(
                     blockedCount = blockedCount,
                     onToggle = {
                         if (!settings.lockNowActive && !settings.lockNowAllowlistMode && blockedCount == 0) {
-                            showFocusConfigSheet = true
+                            onOpenFocusSettings()
                         } else {
                             viewModel.toggleLockNow()
                         }
                     },
-                    onConfigureFocus = { showFocusConfigSheet = true }
+                    onConfigureFocus = onOpenFocusSettings
                 )
             }
 
@@ -390,23 +372,6 @@ fun TodayScreen(
                 }
             }
         }
-    }
-
-    if (showFocusConfigSheet) {
-        val installedApps by viewModel.installedApps.collectAsState()
-        FocusConfigSheet(
-            initialAllowlistMode = settings.lockNowAllowlistMode,
-            initialBlockedPackages = settings.lockNowCustomPackages,
-            initialAllowedPackages = settings.lockNowAllowedPackages,
-            initialDefaultDurationMin = settings.focusDefaultDurationMin,
-            installedApps = installedApps,
-            strictLocked = settings.strictModeEnabled && settings.lockNowActive,
-            onDismiss = { showFocusConfigSheet = false },
-            onSave = { allowlistMode, blocked, allowed, durationMin ->
-                viewModel.setFocusConfig(allowlistMode, blocked, allowed, durationMin)
-                showFocusConfigSheet = false
-            }
-        )
     }
 }
 
@@ -563,296 +528,6 @@ private fun FocusLockCard(
                     )
                 }
             }
-        }
-    }
-}
-
-/**
- * Clean bottom sheet for Focus Settings:
- * Configure saved session length, mode ("Allow only" vs "Block selected"), and apps in one place.
- * Turning Focus on from Home, either widget, or Quick Settings runs these exact settings in 1 tap.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun FocusConfigSheet(
-    initialAllowlistMode: Boolean,
-    initialBlockedPackages: Set<String>,
-    initialAllowedPackages: Set<String>,
-    initialDefaultDurationMin: Int,
-    installedApps: List<InstalledAppInfo>,
-    strictLocked: Boolean = false,
-    onDismiss: () -> Unit,
-    onSave: (
-        allowlistMode: Boolean,
-        blockedPackages: Set<String>,
-        allowedPackages: Set<String>,
-        defaultDurationMin: Int
-    ) -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var allowlistMode by remember { mutableStateOf(initialAllowlistMode) }
-    var blockedPkgs by remember { mutableStateOf(initialBlockedPackages) }
-    var allowedPkgs by remember { mutableStateOf(initialAllowedPackages) }
-    var durationMin by remember { mutableIntStateOf(initialDefaultDurationMin) }
-    var showDurationPicker by remember { mutableStateOf(false) }
-    var search by remember { mutableStateOf("") }
-
-    val activeSet = if (allowlistMode) allowedPkgs else blockedPkgs
-    val filteredApps = remember(installedApps, search, activeSet) {
-        installedApps
-            .filter { search.isBlank() || it.label.contains(search, ignoreCase = true) }
-            .sortedWith(
-                compareByDescending<InstalledAppInfo> { it.packageName in activeSet }
-                    .thenBy { it.label.lowercase() }
-            )
-    }
-
-    val borderCol = CadenceColors.cardBorder()
-    val accent = CadenceColors.indigoAccent()
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 670.dp)
-                .padding(horizontal = 20.dp)
-        ) {
-            Text(
-                text = "Focus settings",
-                style = MaterialTheme.typography.titleLarge
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Clean inline Session Length row (opens tactile Haptic Wheel + Numpad picker)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(enabled = !strictLocked) { showDurationPicker = true }
-                    .padding(vertical = 12.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Session length",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "Used whenever you turn Focus on",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(
-                    text = if (durationMin > 0) formatDurationShort(durationMin * 60) else "Until off",
-                    style = MaterialTheme.typography.titleSmall.merge(TabularNumStyle),
-                    fontWeight = FontWeight.SemiBold,
-                    color = accent
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(
-                    imageVector = CadenceIcons.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            HorizontalDivider(color = borderCol.copy(alpha = 0.65f))
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // 2-Mode Segmented Switch: Allow only vs Block selected
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                FocusModeTab(
-                    label = "Allow only",
-                    selected = allowlistMode,
-                    enabled = !strictLocked,
-                    onClick = { allowlistMode = true },
-                    modifier = Modifier.weight(1f)
-                )
-                FocusModeTab(
-                    label = "Block selected",
-                    selected = !allowlistMode,
-                    enabled = !strictLocked,
-                    onClick = { allowlistMode = false },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = if (allowlistMode) {
-                    "Locks every app EXCEPT the ones checked below. Phone, Settings, Clock, Camera & Cadence stay open."
-                } else {
-                    "Locks only the apps checked below (or all paced apps if none are checked)."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                placeholder = { Text("Search apps…") },
-                leadingIcon = {
-                    Icon(
-                        Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.background,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.background,
-                    focusedBorderColor = accent,
-                    unfocusedBorderColor = borderCol
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .heightIn(max = 290.dp)
-            ) {
-                items(filteredApps, key = { it.packageName }) { app ->
-                    val checked = app.packageName in activeSet
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = !strictLocked) {
-                                if (allowlistMode) {
-                                    allowedPkgs = if (checked) allowedPkgs - app.packageName else allowedPkgs + app.packageName
-                                } else {
-                                    blockedPkgs = if (checked) blockedPkgs - app.packageName else blockedPkgs + app.packageName
-                                }
-                            }
-                            .padding(vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            checked = checked,
-                            enabled = !strictLocked,
-                            onCheckedChange = { isChecked ->
-                                if (allowlistMode) {
-                                    allowedPkgs = if (isChecked) allowedPkgs + app.packageName else allowedPkgs - app.packageName
-                                } else {
-                                    blockedPkgs = if (isChecked) blockedPkgs + app.packageName else blockedPkgs - app.packageName
-                                }
-                            }
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        AppIconView(packageName = app.packageName, size = 34.dp)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = app.label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = borderCol)
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (activeSet.isNotEmpty() && !strictLocked) {
-                    TextButton(onClick = {
-                        if (allowlistMode) allowedPkgs = emptySet() else blockedPkgs = emptySet()
-                    }) {
-                        Text("Clear", color = CadenceColors.Coral)
-                    }
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-                Button(
-                    enabled = !strictLocked,
-                    onClick = { onSave(allowlistMode, blockedPkgs, allowedPkgs, durationMin) },
-                    colors = ButtonDefaults.buttonColors(containerColor = accent),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text("Save", color = Color.White, modifier = Modifier.padding(horizontal = 8.dp))
-                }
-            }
-        }
-    }
-
-    if (showDurationPicker) {
-        HapticDurationPickerDialog(
-            title = "Focus length",
-            mode = HapticPickerMode.HOURS_MINUTES,
-            initialValue = (if (durationMin > 0) durationMin else 25) * 60,
-            minValue = 60,
-            maxValue = 8 * 3600,
-            clearButtonLabel = "Until off",
-            onDismiss = { showDurationPicker = false },
-            onClear = {
-                durationMin = 0
-                showDurationPicker = false
-            },
-            onConfirm = { sec ->
-                durationMin = (sec / 60).coerceAtLeast(1)
-                showDurationPicker = false
-            }
-        )
-    }
-}
-
-@Composable
-private fun FocusModeTab(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) MaterialTheme.colorScheme.surfaceContainerLow else Color.Transparent,
-        shadowElevation = 0.dp
-    ) {
-        Box(
-            modifier = Modifier.padding(vertical = 9.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) CadenceColors.indigoAccent() else MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }

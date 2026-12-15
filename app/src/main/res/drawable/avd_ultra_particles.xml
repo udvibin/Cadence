@@ -1,0 +1,222 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+
+    <aapt:attr name="android:drawable">
+        <vector
+            android:width="360dp"
+            android:height="180dp"
+            android:viewportWidth="360"
+            android:viewportHeight="180">
+
+            <!-- Deep drifting radial indigo-violet aurora cloud -->
+            <group android:name="aurora_a">
+                <path android:pathData="M-80,-40 H440 V220 H-80 Z">
+                    <aapt:attr name="android:fillColor">
+                        <gradient
+                            android:centerX="104"
+                            android:centerY="48"
+                            android:gradientRadius="165"
+                            android:type="radial">
+                            <item android:color="#7A6D5DFB" android:offset="0.0" />
+                            <item android:color="#2E4F46E5" android:offset="0.52" />
+                            <item android:color="#004F46E5" android:offset="1.0" />
+                        </gradient>
+                    </aapt:attr>
+                </path>
+            </group>
+
+            <!-- Soft counter-drifting cyan nebula glow -->
+            <group android:name="aurora_b">
+                <path android:pathData="M-80,-40 H440 V220 H-80 Z">
+                    <aapt:attr name="android:fillColor">
+                        <gradient
+                            android:centerX="284"
+                            android:centerY="134"
+                            android:gradientRadius="152"
+                            android:type="radial">
+                            <item android:color="#5C38BDF8" android:offset="0.0" />
+                            <item android:color="#22818CF8" android:offset="0.54" />
+                            <item android:color="#00818CF8" android:offset="1.0" />
+                        </gradient>
+                    </aapt:attr>
+                </path>
+            </group>
+
+            <!-- Seamlessly tiled slow upward drifting layer (base y in [0..180] + copy at y+180) -->
+            <group android:name="particles_slow">
+                <!-- Glow halos -->
+                <path android:fillColor="#267DD3FC" android:pathData="M148,74 m-9,0 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0" />
+                <path android:fillColor="#487DD3FC" android:pathData="M148,74 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+                <path android:fillColor="#26C4B5FD" android:pathData="M214,34 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0" />
+                <path android:fillColor="#44C4B5FD" android:pathData="M214,34 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+                <path android:fillColor="#2893C5FD" android:pathData="M332,140 m-9,0 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0" />
+                <path android:fillColor="#4893C5FD" android:pathData="M332,140 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+                <path android:fillColor="#24E0E7FF" android:pathData="M188,148 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0" />
+                <path android:fillColor="#42E0E7FF" android:pathData="M188,148 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+                <path android:fillColor="#2467E8F9" android:pathData="M48,132 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0" />
+                <path android:fillColor="#4267E8F9" android:pathData="M48,132 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+
+                <!-- Starlight cores -->
+                <path android:fillColor="#F0FFFFFF" android:pathData="M148,74 m-2.0,0 a2.0,2.0 0 1,0 4.0,0 a2.0,2.0 0 1,0 -4.0,0" />
+                <path android:fillColor="#EDE0E7FF" android:pathData="M214,34 m-1.9,0 a1.9,1.9 0 1,0 3.8,0 a1.9,1.9 0 1,0 -3.8,0" />
+                <path android:fillColor="#F07DD3FC" android:pathData="M332,140 m-2.1,0 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0" />
+                <path android:fillColor="#EBFFFFFF" android:pathData="M188,148 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" />
+                <path android:fillColor="#EB67E8F9" android:pathData="M48,132 m-1.9,0 a1.9,1.9 0 1,0 3.8,0 a1.9,1.9 0 1,0 -3.8,0" />
+                <path android:fillColor="#B8FFFFFF" android:pathData="M86,28 m-1.5,0 a1.5,1.5 0 1,0 3.0,0 a1.5,1.5 0 1,0 -3.0,0" />
+                <path android:fillColor="#B8BAE6FD" android:pathData="M246,160 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0" />
+                <path android:fillColor="#B4D8B4FE" android:pathData="M342,46 m-1.5,0 a1.5,1.5 0 1,0 3.0,0 a1.5,1.5 0 1,0 -3.0,0" />
+                <path android:fillColor="#A0FFFFFF" android:pathData="M24,54 m-1.3,0 a1.3,1.3 0 1,0 2.6,0 a1.3,1.3 0 1,0 -2.6,0" />
+                <path android:fillColor="#A8FFFFFF" android:pathData="M276,20 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0" />
+
+                <!-- Seamless +180 wrap tile -->
+                <path android:fillColor="#267DD3FC" android:pathData="M148,254 m-9,0 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0" />
+                <path android:fillColor="#487DD3FC" android:pathData="M148,254 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+                <path android:fillColor="#26C4B5FD" android:pathData="M214,214 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0" />
+                <path android:fillColor="#44C4B5FD" android:pathData="M214,214 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+                <path android:fillColor="#2893C5FD" android:pathData="M332,320 m-9,0 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0" />
+                <path android:fillColor="#4893C5FD" android:pathData="M332,320 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+                <path android:fillColor="#24E0E7FF" android:pathData="M188,328 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0" />
+                <path android:fillColor="#42E0E7FF" android:pathData="M188,328 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+                <path android:fillColor="#2467E8F9" android:pathData="M48,312 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0" />
+                <path android:fillColor="#4267E8F9" android:pathData="M48,312 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+                <path android:fillColor="#F0FFFFFF" android:pathData="M148,254 m-2.0,0 a2.0,2.0 0 1,0 4.0,0 a2.0,2.0 0 1,0 -4.0,0" />
+                <path android:fillColor="#EDE0E7FF" android:pathData="M214,214 m-1.9,0 a1.9,1.9 0 1,0 3.8,0 a1.9,1.9 0 1,0 -3.8,0" />
+                <path android:fillColor="#F07DD3FC" android:pathData="M332,320 m-2.1,0 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0" />
+                <path android:fillColor="#EBFFFFFF" android:pathData="M188,328 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" />
+                <path android:fillColor="#EB67E8F9" android:pathData="M48,312 m-1.9,0 a1.9,1.9 0 1,0 3.8,0 a1.9,1.9 0 1,0 -3.8,0" />
+                <path android:fillColor="#B8FFFFFF" android:pathData="M86,208 m-1.5,0 a1.5,1.5 0 1,0 3.0,0 a1.5,1.5 0 1,0 -3.0,0" />
+                <path android:fillColor="#B8BAE6FD" android:pathData="M246,340 m-1.6,0 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0" />
+                <path android:fillColor="#B4D8B4FE" android:pathData="M342,226 m-1.5,0 a1.5,1.5 0 1,0 3.0,0 a1.5,1.5 0 1,0 -3.0,0" />
+                <path android:fillColor="#A0FFFFFF" android:pathData="M24,234 m-1.3,0 a1.3,1.3 0 1,0 2.6,0 a1.3,1.3 0 1,0 -2.6,0" />
+                <path android:fillColor="#A8FFFFFF" android:pathData="M276,200 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0" />
+            </group>
+
+            <!-- Parallax depth layer (base y in [0..180] + seamless copy at y+180) -->
+            <group android:name="particles_parallax">
+                <path android:fillColor="#9CE0E7FF" android:pathData="M116,154 m-1.5,0 a1.5,1.5 0 1,0 3.0,0 a1.5,1.5 0 1,0 -3.0,0" />
+                <path android:fillColor="#AEFFFFFF" android:pathData="M174,116 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0" />
+                <path android:fillColor="#A4A5B4FC" android:pathData="M192,22 m-1.3,0 a1.3,1.3 0 1,0 2.6,0 a1.3,1.3 0 1,0 -2.6,0" />
+                <path android:fillColor="#90FFFFFF" android:pathData="M162,48 m-1.2,0 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0" />
+                <path android:fillColor="#9CE0E7FF" android:pathData="M346,96 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0" />
+                <path android:fillColor="#8CE0E7FF" android:pathData="M128,44 m-1.2,0 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0" />
+                <path android:fillColor="#90FFFFFF" android:pathData="M226,168 m-1.3,0 a1.3,1.3 0 1,0 2.6,0 a1.3,1.3 0 1,0 -2.6,0" />
+                <path android:fillColor="#A693C5FD" android:pathData="M298,82 m-1.5,0 a1.5,1.5 0 1,0 3.0,0 a1.5,1.5 0 1,0 -3.0,0" />
+                <path android:fillColor="#99BAE6FD" android:pathData="M62,72 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0" />
+                <path android:fillColor="#B0D8B4FE" android:pathData="M262,102 m-1.5,0 a1.5,1.5 0 1,0 3.0,0 a1.5,1.5 0 1,0 -3.0,0" />
+
+                <!-- Seamless +180 wrap tile -->
+                <path android:fillColor="#9CE0E7FF" android:pathData="M116,334 m-1.5,0 a1.5,1.5 0 1,0 3.0,0 a1.5,1.5 0 1,0 -3.0,0" />
+                <path android:fillColor="#AEFFFFFF" android:pathData="M174,296 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0" />
+                <path android:fillColor="#A4A5B4FC" android:pathData="M192,202 m-1.3,0 a1.3,1.3 0 1,0 2.6,0 a1.3,1.3 0 1,0 -2.6,0" />
+                <path android:fillColor="#90FFFFFF" android:pathData="M162,228 m-1.2,0 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0" />
+                <path android:fillColor="#9CE0E7FF" android:pathData="M346,276 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0" />
+                <path android:fillColor="#8CE0E7FF" android:pathData="M128,224 m-1.2,0 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0" />
+                <path android:fillColor="#90FFFFFF" android:pathData="M226,348 m-1.3,0 a1.3,1.3 0 1,0 2.6,0 a1.3,1.3 0 1,0 -2.6,0" />
+                <path android:fillColor="#A693C5FD" android:pathData="M298,262 m-1.5,0 a1.5,1.5 0 1,0 3.0,0 a1.5,1.5 0 1,0 -3.0,0" />
+                <path android:fillColor="#99BAE6FD" android:pathData="M62,252 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0" />
+                <path android:fillColor="#B0D8B4FE" android:pathData="M262,282 m-1.5,0 a1.5,1.5 0 1,0 3.0,0 a1.5,1.5 0 1,0 -3.0,0" />
+            </group>
+        </vector>
+    </aapt:attr>
+
+    <target android:name="aurora_a">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="10000"
+                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"
+                    android:propertyName="translateX"
+                    android:repeatCount="infinite"
+                    android:repeatMode="reverse"
+                    android:valueFrom="-18"
+                    android:valueTo="26"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="12500"
+                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"
+                    android:propertyName="translateY"
+                    android:repeatCount="infinite"
+                    android:repeatMode="reverse"
+                    android:valueFrom="-10"
+                    android:valueTo="14"
+                    android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="aurora_b">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="11500"
+                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"
+                    android:propertyName="translateX"
+                    android:repeatCount="infinite"
+                    android:repeatMode="reverse"
+                    android:valueFrom="18"
+                    android:valueTo="-24"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="13500"
+                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"
+                    android:propertyName="translateY"
+                    android:repeatCount="infinite"
+                    android:repeatMode="reverse"
+                    android:valueFrom="12"
+                    android:valueTo="-12"
+                    android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="particles_slow">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="14000"
+                    android:interpolator="@android:anim/linear_interpolator"
+                    android:propertyName="translateY"
+                    android:repeatCount="infinite"
+                    android:repeatMode="restart"
+                    android:valueFrom="0"
+                    android:valueTo="-180"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="7000"
+                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"
+                    android:propertyName="translateX"
+                    android:repeatCount="infinite"
+                    android:repeatMode="reverse"
+                    android:valueFrom="-7"
+                    android:valueTo="7"
+                    android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="particles_parallax">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                    android:duration="20000"
+                    android:interpolator="@android:anim/linear_interpolator"
+                    android:propertyName="translateY"
+                    android:repeatCount="infinite"
+                    android:repeatMode="restart"
+                    android:valueFrom="0"
+                    android:valueTo="-180"
+                    android:valueType="floatType" />
+                <objectAnimator
+                    android:duration="9000"
+                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"
+                    android:propertyName="translateX"
+                    android:repeatCount="infinite"
+                    android:repeatMode="reverse"
+                    android:valueFrom="6"
+                    android:valueTo="-6"
+                    android:valueType="floatType" />
+            </set>
+        </aapt:attr>
+    </target>
+</animated-vector>

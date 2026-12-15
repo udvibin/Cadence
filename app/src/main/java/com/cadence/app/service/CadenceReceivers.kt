@@ -12,9 +12,6 @@ import kotlinx.coroutines.launch
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
-        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) {
-            return
-        }
         val pending = goAsync()
         val app = context.applicationContext as? CadenceApp
         if (app == null) {
@@ -23,8 +20,17 @@ class BootReceiver : BroadcastReceiver() {
         }
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                app.container.restoreAfterBoot()
-                WidgetUpdater.updateAll(context)
+                when (action) {
+                    Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                        app.container.restoreAfterBoot()
+                        WidgetUpdater.updateAll(context)
+                    }
+                    Intent.ACTION_DATE_CHANGED,
+                    Intent.ACTION_TIME_CHANGED,
+                    Intent.ACTION_TIMEZONE_CHANGED -> {
+                        app.container.onDateOrClockChanged()
+                    }
+                }
             } finally {
                 pending.finish()
             }
@@ -55,6 +61,8 @@ class CadenceAlarmReceiver : BroadcastReceiver() {
                         container.stopFocusMode(syncWidgets = true)
                     }
                     AlarmScheduler.ACTION_SCHEDULE_BOUNDARY -> {
+                        CadenceAccessibilityService.current()?.resetLastHandledPackage()
+                        CadenceMonitorService.current()?.resetLastForegroundPackage()
                         container.sessionEngine.reevaluateCurrentForeground()
                         container.rescheduleNextScheduleAlarm()
                         WidgetUpdater.updateAll(context)

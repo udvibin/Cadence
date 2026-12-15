@@ -1,38 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ViewFlipper xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/ultra_flipper"
+<ProgressBar xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/ultra_particles_anim"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:autoStart="true"
-    android:flipInterval="1100"
-    android:inAnimation="@android:anim/fade_in"
-    android:outAnimation="@android:anim/fade_out">
-
-    <ImageView
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:contentDescription="@null"
-        android:scaleType="centerCrop"
-        android:src="@drawable/ic_ultra_particles_1" />
-
-    <ImageView
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:contentDescription="@null"
-        android:scaleType="centerCrop"
-        android:src="@drawable/ic_ultra_particles_2" />
-
-    <ImageView
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:contentDescription="@null"
-        android:scaleType="centerCrop"
-        android:src="@drawable/ic_ultra_particles_3" />
-
-    <ImageView
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:contentDescription="@null"
-        android:scaleType="centerCrop"
-        android:src="@drawable/ic_ultra_particles_4" />
-</ViewFlipper>
+    android:indeterminate="true"
+    android:indeterminateDrawable="@drawable/avd_ultra_particles"
+    android:indeterminateOnly="false"
+    android:maxWidth="2000dp"
+    android:maxHeight="2000dp"
+    android:minWidth="0dp"
+    android:minHeight="0dp" />

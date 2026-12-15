@@ -136,6 +136,9 @@ interface DailyUsageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: DailyUsageEntity)
 
+    @Query("SELECT COALESCE(SUM(blocksCompleted), 0) FROM daily_usage WHERE dateKey >= :sinceDateKey")
+    suspend fun getTotalBlocksCompletedSince(sinceDateKey: String): Int
+
     @Query("DELETE FROM daily_usage WHERE dateKey < :olderThanDateKey")
     suspend fun pruneOlderThan(olderThanDateKey: String)
 }

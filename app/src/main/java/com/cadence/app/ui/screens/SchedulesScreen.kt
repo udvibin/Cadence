@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.cadence.app.data.db.LockProfileEntity
 import com.cadence.app.data.db.LockProfileWithDetails
 import com.cadence.app.data.db.ScheduleWindowEntity
+import com.cadence.app.domain.AppSearchMatcher
 import com.cadence.app.domain.InstalledAppInfo
 import com.cadence.app.domain.ScheduleEvaluator
 import com.cadence.app.ui.CadenceViewModel
@@ -72,7 +73,8 @@ import com.cadence.app.ui.theme.CadenceColors
 @Composable
 fun SchedulesScreen(
     viewModel: CadenceViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenFocusSettings: () -> Unit
 ) {
     val profiles by viewModel.profiles.collectAsState()
     val installedApps by viewModel.installedApps.collectAsState()
@@ -81,7 +83,6 @@ fun SchedulesScreen(
     var editingProfile by remember { mutableStateOf<LockProfileWithDetails?>(null) }
     var creatingNewProfile by remember { mutableStateOf(false) }
     var presetTemplate by remember { mutableStateOf<Pair<String, Triple<Int, Int, Int>>?>(null) }
-    var showLockNowAppPicker by remember { mutableStateOf(false) }
 
     val borderCol = CadenceColors.cardBorder()
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
@@ -163,7 +164,7 @@ fun SchedulesScreen(
                                     append("${settings.lockNowCustomPackages.size} apps")
                                 }
                             },
-                            onClick = { showLockNowAppPicker = true }
+                            onClick = onOpenFocusSettings
                         )
                     }
                 }
@@ -318,22 +319,6 @@ fun SchedulesScreen(
                     editingProfile = null
                 }
             } else null
-        )
-    }
-
-    if (showLockNowAppPicker) {
-        FocusConfigSheet(
-            initialAllowlistMode = settings.lockNowAllowlistMode,
-            initialBlockedPackages = settings.lockNowCustomPackages,
-            initialAllowedPackages = settings.lockNowAllowedPackages,
-            initialDefaultDurationMin = settings.focusDefaultDurationMin,
-            installedApps = installedApps,
-            strictLocked = settings.strictModeEnabled && settings.lockNowActive,
-            onDismiss = { showLockNowAppPicker = false },
-            onSave = { allowlistMode, blocked, allowed, durationMin ->
-                viewModel.setFocusConfig(allowlistMode, blocked, allowed, durationMin)
-                showLockNowAppPicker = false
-            }
         )
     }
 }
@@ -500,10 +485,8 @@ fun MultiAppPickerDialog(
 ) {
     var selected by remember { mutableStateOf(initialSelected) }
     var search by remember { mutableStateOf("") }
-    val filtered = remember(installedApps, search) {
-        installedApps.filter {
-            search.isBlank() || it.label.contains(search, ignoreCase = true)
-        }
+    val filtered = remember(installedApps, search, selected) {
+        AppSearchMatcher.filterAndRank(installedApps, search, selected)
     }
 
     AlertDialog(

@@ -165,6 +165,15 @@ class CadenceAccessibilityService : AccessibilityService() {
         performGlobalAction(GLOBAL_ACTION_HOME)
     }
 
+    fun resetLastHandledPackage() {
+        lastHandledPackage = null
+    }
+
+    fun pauseForBanking() {
+        lastHandledPackage = null
+        disableSelf()
+    }
+
     private fun registerScreenReceiver() {
         if (screenReceiver != null) return
         val receiver = object : BroadcastReceiver() {
@@ -177,11 +186,20 @@ class CadenceAccessibilityService : AccessibilityService() {
                             container.reminderManager.clearAllReminders()
                         }
                     }
+                    Intent.ACTION_USER_PRESENT,
+                    Intent.ACTION_DATE_CHANGED,
+                    Intent.ACTION_TIME_CHANGED -> {
+                        lastHandledPackage = null
+                        (application as? CadenceApp)?.container?.onDateOrClockChangedAsync()
+                    }
                 }
             }
         }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
         }
         ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         screenReceiver = receiver

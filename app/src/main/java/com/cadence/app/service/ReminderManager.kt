@@ -6,9 +6,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import com.cadence.app.R
 import com.cadence.app.domain.ReminderMode
@@ -127,6 +129,7 @@ class ReminderManager(private val context: Context) {
         ensureChannels()
 
         val nowMs = System.currentTimeMillis()
+        val elapsedNow = SystemClock.elapsedRealtime()
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -137,33 +140,47 @@ class ReminderManager(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val customRv = RemoteViews(context.packageName, R.layout.notif_focus_active)
+        val fallbackSub: String
+        if (untilEpochMs != null && untilEpochMs > nowMs) {
+            val remMs = (untilEpochMs - nowMs).coerceAtLeast(1_000L)
+            val endClock = Instant.ofEpochMilli(untilEpochMs)
+                .atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("h:mm a"))
+            val chronoBase = elapsedNow + remMs
+            customRv.setChronometerCountDown(R.id.notif_chronometer, true)
+            customRv.setChronometer(R.id.notif_chronometer, chronoBase, null, true)
+            customRv.setTextViewText(R.id.notif_countdown_suffix, "left")
+            fallbackSub = "Ends $endClock · $scopeSummary"
+            customRv.setTextViewText(R.id.notif_subtitle, fallbackSub)
+        } else {
+            val elapsedSinceStartMs = (nowMs - startedAtEpochMs).coerceAtLeast(0L)
+            val chronoBase = elapsedNow - elapsedSinceStartMs
+            customRv.setChronometerCountDown(R.id.notif_chronometer, false)
+            customRv.setChronometer(R.id.notif_chronometer, chronoBase, null, true)
+            customRv.setTextViewText(R.id.notif_countdown_suffix, "in Focus")
+            fallbackSub = "Until turned off · $scopeSummary"
+            customRv.setTextViewText(R.id.notif_subtitle, fallbackSub)
+        }
+
         val builder = NotificationCompat.Builder(context, CHANNEL_FOCUS_SESSION)
             .setSmallIcon(R.drawable.ic_cadence_lock)
             .setContentTitle("Focus active")
+            .setContentText(fallbackSub)
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomContentView(customRv)
+            .setCustomBigContentView(customRv)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setColor(0xFF3B38C9.toInt())
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setShowWhen(true)
-            .setUsesChronometer(true)
+            .setShowWhen(false)
             .setContentIntent(openPi)
 
         if (untilEpochMs != null && untilEpochMs > nowMs) {
-            val endClock = Instant.ofEpochMilli(untilEpochMs)
-                .atZone(ZoneId.systemDefault())
-                .format(DateTimeFormatter.ofPattern("h:mm a"))
-            builder
-                .setWhen(untilEpochMs)
-                .setChronometerCountDown(true)
-                .setTimeoutAfter((untilEpochMs - nowMs).coerceAtLeast(1_000L))
-                .setContentText("$scopeSummary · Ends $endClock")
-        } else {
-            builder
-                .setWhen(startedAtEpochMs)
-                .setChronometerCountDown(false)
-                .setContentText("$scopeSummary · Until turned off")
+            builder.setTimeoutAfter((untilEpochMs - nowMs).coerceAtLeast(1_000L))
         }
 
         if (canStopEarly) {
@@ -183,6 +200,28 @@ class ReminderManager(private val context: Context) {
 
     fun cancelFocusSessionNotification() {
         notificationManager.cancel(FOCUS_SESSION_NOTIF_ID)
+    }
+
+    fun triggerBlockFallbackNotification(appLabel: String, openBlockIntent: Intent) {
+        if (!PermissionChecker.hasNotificationPermission(context)) return
+        ensureChannels()
+        val pi = PendingIntent.getActivity(
+            context,
+            BLOCK_FALLBACK_NOTIF_ID,
+            openBlockIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
+            .setSmallIcon(R.drawable.ic_cadence_lock)
+            .setContentTitle("$appLabel is locked by Cadence")
+            .setContentText("Tap to view timer or grant Display Over Other Apps for auto-blocking.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setTimeoutAfter(8_000L)
+            .setContentIntent(pi)
+            .build()
+        notificationManager.notify(BLOCK_FALLBACK_NOTIF_ID, notification)
     }
 
     fun clearAllReminders() {
@@ -292,6 +331,7 @@ class ReminderManager(private val context: Context) {
         const val CHANNEL_FOCUS_SESSION = "cadence_focus_session"
         private const val REMINDER_BASE_ID = 2000
         private const val FOCUS_SESSION_NOTIF_ID = 8901
+        private const val BLOCK_FALLBACK_NOTIF_ID = 8903
         private const val WEEKLY_SUMMARY_NOTIF_ID = 9001
     }
 }

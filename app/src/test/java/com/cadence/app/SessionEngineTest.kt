@@ -605,4 +605,102 @@ class SessionEngineTest {
         assertEquals(ig, cb.locks[0].first)
         assertEquals(LockReason.LOCK_NOW, cb.locks[0].second.reason)
     }
+
+    @Test
+    fun focusModeTimedSurvivesMidnightRolloverAndExpiresAtDeadline() {
+        // 2026-12-14 23:50:00 UTC
+        val clock = FakeClock(epochMs = 1_797_292_200_000L, elapsedMs = 50_000L)
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        val untilEpoch = clock.epochMs() + 45 * 60_000L // Ends 00:35:00 next day
+        engine.hydrate(
+            settings = GlobalSettings(
+                lockNowActive = true,
+                lockNowUntilEpochMs = untilEpoch,
+                lockNowCustomPackages = setOf(ig)
+            ),
+            rules = emptyList(),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(),
+            runtimeStates = emptyList()
+        )
+
+        assertTrue(engine.evaluateLockStatus(ig).isLocked)
+
+        // Advance 25 minutes -> now 00:15:00 next day (past midnight!). Focus MUST remain active!
+        clock.advanceSec(25 * 60)
+        engine.onClockOrDateChanged()
+        val postMidnight = engine.evaluateLockStatus(ig)
+        assertTrue(postMidnight.isLocked)
+        assertEquals(LockReason.LOCK_NOW, postMidnight.reason)
+
+        // Advance past 00:35:00 -> now expires cleanly
+        clock.advanceSec(21 * 60)
+        assertFalse(engine.evaluateLockStatus(ig).isLocked)
+    }
+
+    @Test
+    fun focusModeIndefiniteSurvivesMidnightRollover() {
+        val clock = FakeClock(epochMs = 1_797_292_500_000L, elapsedMs = 50_000L) // 23:55:00 UTC
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val x = "com.twitter.android"
+        engine.updateDevicePackages(launchable = setOf(x), safetyExempt = setOf("com.cadence.app"))
+        engine.hydrate(
+            settings = GlobalSettings(
+                lockNowActive = true,
+                lockNowUntilEpochMs = null, // Until turned off
+                lockNowAllowlistMode = true
+            ),
+            rules = emptyList(),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(),
+            runtimeStates = emptyList()
+        )
+
+        clock.advanceSec(20 * 60) // 00:15:00 next day
+        engine.onClockOrDateChanged()
+        val status = engine.evaluateLockStatus(x)
+        assertTrue(status.isLocked)
+        assertEquals(LockReason.LOCK_NOW, status.reason)
+    }
+
+    @Test
+    fun activeSessionCrossingMidnightResetsNewDayBaselineCleanly() {
+        // 2026-12-14 23:55:00 UTC
+        val clock = FakeClock(epochMs = 1_797_292_500_000L, elapsedMs = 10_000L)
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        engine.hydrate(
+            settings = GlobalSettings(),
+            rules = listOf(AppRuleEntity(packageName = ig, dailyLimitSec = 3600, reminderLeadTimesCsv = "")),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(),
+            runtimeStates = emptyList()
+        )
+
+        // User opens IG at 23:55 and stays inside through midnight into 00:02:00
+        engine.onForegroundAppChanged(ig)
+        clock.advanceSec(5 * 60) // 00:00:00
+        engine.onClockOrDateChanged()
+        clock.advanceSec(2 * 60) // 00:02:00
+
+        // Post-midnight usage MUST only reflect the 2 minutes after midnight rollover, not the 5m before,
+        // while the outgoing 5 minutes (300s) before midnight were persisted to 2026-12-14.
+        assertEquals(120, engine.getDailyUsage(ig).totalForegroundSec)
+        val outgoing = cb.persistedUsage.lastOrNull { it.dateKey == "2026-12-14" && it.packageName == ig }
+        assertNotNull(outgoing)
+        assertEquals(300, outgoing?.totalForegroundSec)
+    }
 }

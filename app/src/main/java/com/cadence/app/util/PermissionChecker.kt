@@ -11,21 +11,27 @@ import android.os.Build
 import android.os.Process
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.cadence.app.domain.EnforcementMode
 import com.cadence.app.domain.PermissionHealth
 import com.cadence.app.service.CadenceAccessibilityService
 
 /**
- * Checks strictly the 3 essential user-facing permissions Cadence needs:
- * 1. Usage Access (screen time charts)
- * 2. Accessibility Service (app-switch detection & block enforcement)
- * 3. Notifications (pre-expiry nudges & weekly digest)
+ * Checks strictly the permissions Cadence uses:
+ * 1. Usage Access (screen time charts + Banking-Safe foreground detection)
+ * 2. Accessibility Service (Standard Mode) OR Display Over Other Apps (optional in Banking-Safe Mode)
+ * 3. Notifications (Focus countdown, pre-expiry nudges & weekly digest)
  */
 object PermissionChecker {
 
-    fun checkHealth(context: Context): PermissionHealth = PermissionHealth(
+    fun checkHealth(
+        context: Context,
+        enforcementMode: EnforcementMode = EnforcementMode.ACCESSIBILITY
+    ): PermissionHealth = PermissionHealth(
         usageAccessGranted = hasUsageAccess(context),
         accessibilityEnabled = isAccessibilityEnabled(context),
-        notificationsGranted = hasNotificationPermission(context)
+        notificationsGranted = hasNotificationPermission(context),
+        overlayGranted = hasOverlayPermission(context),
+        enforcementMode = enforcementMode
     )
 
     fun hasUsageAccess(context: Context): Boolean {
@@ -70,6 +76,8 @@ object PermissionChecker {
         }
     }
 
+    fun hasOverlayPermission(context: Context): Boolean = Settings.canDrawOverlays(context)
+
     fun usageAccessIntent(context: Context): Intent =
         Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
             data = Uri.parse("package:${context.packageName}")
@@ -78,6 +86,12 @@ object PermissionChecker {
 
     fun accessibilitySettingsIntent(): Intent =
         Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    fun overlaySettingsIntent(context: Context): Intent =
+        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+            data = Uri.parse("package:${context.packageName}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 }
