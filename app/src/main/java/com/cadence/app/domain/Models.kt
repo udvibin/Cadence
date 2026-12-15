@@ -3,22 +3,6 @@ package com.cadence.app.domain
 import android.graphics.drawable.Drawable
 import androidx.compose.runtime.Immutable
 
-enum class EnforcementMode(val label: String, val subtitle: String) {
-    ACCESSIBILITY(
-        "Accessibility (0% polling)",
-        "Instant detection on app switch with zero background polling"
-    ),
-    BANKING_SAFE(
-        "Banking-Safe (No Accessibility)",
-        "Uses Usage Access only while screen is on — compatible with banking apps like HSBC"
-    );
-
-    companion object {
-        fun fromName(name: String?): EnforcementMode =
-            entries.firstOrNull { it.name == name } ?: ACCESSIBILITY
-    }
-}
-
 enum class AppThemeMode(val label: String) {
     SYSTEM("System"),
     DARK("Midnight Dark"),
@@ -176,35 +160,25 @@ data class GlobalSettings(
     val excludedScreenTimePackages: Set<String> = emptySet(),
     val pinnedWidgetPackages: List<String> = emptyList(),
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    val onboardingCompleted: Boolean = false,
-    val enforcementMode: EnforcementMode = EnforcementMode.ACCESSIBILITY
+    val onboardingCompleted: Boolean = false
 )
 
 @Immutable
 data class PermissionHealth(
     val usageAccessGranted: Boolean,
-    val accessibilityEnabled: Boolean,
-    val notificationsGranted: Boolean,
-    val overlayGranted: Boolean = false,
-    val enforcementMode: EnforcementMode = EnforcementMode.ACCESSIBILITY
+    val overlayGranted: Boolean,
+    val notificationsGranted: Boolean
 ) {
     val allCoreGranted: Boolean
-        get() = usageAccessGranted &&
-            (enforcementMode == EnforcementMode.BANKING_SAFE || accessibilityEnabled)
+        get() = usageAccessGranted && overlayGranted
 
     val allGranted: Boolean
         get() = allCoreGranted && notificationsGranted
 
     val grantedCount: Int
-        get() = if (enforcementMode == EnforcementMode.BANKING_SAFE) {
-            (if (usageAccessGranted) 1 else 0) +
-                (if (overlayGranted) 1 else 0) +
-                (if (notificationsGranted) 1 else 0)
-        } else {
-            (if (usageAccessGranted) 1 else 0) +
-                (if (accessibilityEnabled) 1 else 0) +
-                (if (notificationsGranted) 1 else 0)
-        }
+        get() = (if (usageAccessGranted) 1 else 0) +
+            (if (overlayGranted) 1 else 0) +
+            (if (notificationsGranted) 1 else 0)
 }
 
 fun formatDurationShort(totalSec: Int): String {

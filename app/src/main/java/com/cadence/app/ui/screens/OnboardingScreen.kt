@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -103,7 +105,7 @@ fun OnboardingScreen(
             Column {
                 PermissionStatusRow(
                     title = "Usage Access",
-                    subtitle = "Zero-polling daily & weekly screen time across all apps",
+                    subtitle = "Screen time stats & instant app-timer detection (banking-safe)",
                     granted = health.usageAccessGranted,
                     icon = CadenceIcons.QueryStats,
                     accentColor = CadenceColors.Indigo,
@@ -113,13 +115,13 @@ fun OnboardingScreen(
                 )
                 HorizontalDivider(color = borderCol.copy(alpha = 0.6f))
                 PermissionStatusRow(
-                    title = "Accessibility Service",
-                    subtitle = "Detects app switches only — never reads screen content",
-                    granted = health.accessibilityEnabled,
-                    icon = CadenceIcons.Accessibility,
+                    title = "Display over other apps",
+                    subtitle = "Snaps timer & Focus shields instantly over locked apps",
+                    granted = health.overlayGranted,
+                    icon = Icons.Rounded.Lock,
                     accentColor = CadenceColors.Cyan,
                     onAction = {
-                        runCatching { context.startActivity(PermissionChecker.accessibilitySettingsIntent()) }
+                        runCatching { context.startActivity(PermissionChecker.overlaySettingsIntent(context)) }
                     }
                 )
                 HorizontalDivider(color = borderCol.copy(alpha = 0.6f))

@@ -14,13 +14,11 @@ import com.cadence.app.domain.AppLockStatus
 import com.cadence.app.domain.AppThemeMode
 import com.cadence.app.domain.AppUsageStat
 import com.cadence.app.domain.DailyScreenTimeSummary
-import com.cadence.app.domain.EnforcementMode
 import com.cadence.app.domain.GlobalSettings
 import com.cadence.app.domain.InstalledAppInfo
 import com.cadence.app.domain.PermissionHealth
 import com.cadence.app.domain.ReminderMode
 import com.cadence.app.domain.WeeklyScreenTimeReport
-import com.cadence.app.service.CadenceAccessibilityService
 import com.cadence.app.util.PermissionChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,7 +76,7 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
     private val _permissionHealth = MutableStateFlow(
         PermissionHealth(
             usageAccessGranted = true,
-            accessibilityEnabled = true,
+            overlayGranted = true,
             notificationsGranted = true
         )
     )
@@ -103,9 +101,8 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshPermissionsAndScreenTime(invalidateWeekly: Boolean = false) {
         viewModelScope.launch {
-            val mode = container.settingsStore.getCurrent().enforcementMode
             _permissionHealth.value = withContext(Dispatchers.IO) {
-                PermissionChecker.checkHealth(app, mode)
+                PermissionChecker.checkHealth(app)
             }
         }
         if (invalidateWeekly) {
@@ -412,35 +409,6 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
     fun setThemeMode(mode: AppThemeMode) {
         viewModelScope.launch {
             container.settingsStore.setThemeMode(mode)
-        }
-    }
-
-    fun setEnforcementMode(mode: EnforcementMode) {
-        viewModelScope.launch {
-            container.setEnforcementMode(mode)
-            _permissionHealth.value = withContext(Dispatchers.IO) {
-                PermissionChecker.checkHealth(app, mode)
-            }
-            _statusMessage.value = if (mode == EnforcementMode.BANKING_SAFE) {
-                "Banking-Safe Mode enabled — Accessibility revoked cleanly"
-            } else {
-                "Switched to Accessibility Mode"
-            }
-        }
-    }
-
-    fun pauseAccessibilityForBanking() {
-        val service = CadenceAccessibilityService.current()
-        if (service != null) {
-            service.pauseForBanking()
-            viewModelScope.launch {
-                _permissionHealth.value = withContext(Dispatchers.IO) {
-                    PermissionChecker.checkHealth(app, container.settingsStore.getCurrent().enforcementMode)
-                }
-            }
-            _statusMessage.value = "Accessibility paused for banking — re-enable anytime in Settings"
-        } else {
-            _statusMessage.value = "Accessibility is already turned off"
         }
     }
 

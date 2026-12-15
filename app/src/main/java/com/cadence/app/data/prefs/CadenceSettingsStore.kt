@@ -11,7 +11,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.cadence.app.domain.AppThemeMode
-import com.cadence.app.domain.EnforcementMode
 import com.cadence.app.domain.GlobalSettings
 import com.cadence.app.domain.ReminderMode
 import com.cadence.app.domain.formatLeadTimesCsv
@@ -52,7 +51,6 @@ class CadenceSettingsStore(private val context: Context) {
         val PINNED_WIDGET_PKGS = stringPreferencesKey("pinned_widget_pkgs")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
-        val ENFORCEMENT_MODE = stringPreferencesKey("enforcement_mode")
     }
 
     val settingsFlow: Flow<GlobalSettings> = context.cadenceDataStore.data.map { prefs ->
@@ -90,8 +88,7 @@ class CadenceSettingsStore(private val context: Context) {
                 .map { it.trim() }
                 .filter { it.isNotEmpty() },
             themeMode = AppThemeMode.fromName(prefs[Keys.THEME_MODE]),
-            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
-            enforcementMode = EnforcementMode.fromName(prefs[Keys.ENFORCEMENT_MODE])
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false
         )
     }
 
@@ -190,10 +187,6 @@ class CadenceSettingsStore(private val context: Context) {
         context.cadenceDataStore.edit { it[Keys.ONBOARDING_COMPLETED] = completed }
     }
 
-    suspend fun setEnforcementMode(mode: EnforcementMode) {
-        context.cadenceDataStore.edit { it[Keys.ENFORCEMENT_MODE] = mode.name }
-    }
-
     suspend fun applyImportedSettings(settings: GlobalSettings) {
         context.cadenceDataStore.edit { prefs ->
             prefs[Keys.LOCK_NOW_ALLOWLIST_MODE] = settings.lockNowAllowlistMode
@@ -217,7 +210,6 @@ class CadenceSettingsStore(private val context: Context) {
             prefs[Keys.WEEKLY_SUMMARY_HOUR] = settings.weeklySummaryHour
             prefs[Keys.WEEKLY_SUMMARY_MIN] = settings.weeklySummaryMinute
             prefs[Keys.EXCLUDED_SCREEN_TIME_PKGS] = settings.excludedScreenTimePackages
-            prefs[Keys.ENFORCEMENT_MODE] = settings.enforcementMode.name
         }
     }
 }

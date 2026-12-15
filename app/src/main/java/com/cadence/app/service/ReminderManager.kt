@@ -1,5 +1,6 @@
 package com.cadence.app.service
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -119,13 +120,14 @@ class ReminderManager(private val context: Context) {
         notificationManager.cancel(notifId)
     }
 
-    fun showFocusSessionNotification(
+    /** Builds the live Focus countdown notification (null when notifications are not permitted). */
+    fun buildFocusSessionNotification(
         untilEpochMs: Long?,
         startedAtEpochMs: Long,
         scopeSummary: String,
         canStopEarly: Boolean
-    ) {
-        if (!PermissionChecker.hasNotificationPermission(context)) return
+    ): Notification? {
+        if (!PermissionChecker.hasNotificationPermission(context)) return null
         ensureChannels()
 
         val nowMs = System.currentTimeMillis()
@@ -195,7 +197,11 @@ class ReminderManager(private val context: Context) {
             builder.addAction(0, "End Focus", stopPi)
         }
 
-        notificationManager.notify(FOCUS_SESSION_NOTIF_ID, builder.build())
+        return builder.build()
+    }
+
+    fun postFocusNotification(notification: Notification) {
+        notificationManager.notify(FOCUS_SESSION_NOTIF_ID, notification)
     }
 
     fun cancelFocusSessionNotification() {
@@ -330,7 +336,7 @@ class ReminderManager(private val context: Context) {
         const val CHANNEL_WEEKLY_SUMMARY = "cadence_weekly_summary"
         const val CHANNEL_FOCUS_SESSION = "cadence_focus_session"
         private const val REMINDER_BASE_ID = 2000
-        private const val FOCUS_SESSION_NOTIF_ID = 8901
+        const val FOCUS_SESSION_NOTIF_ID = 8901
         private const val BLOCK_FALLBACK_NOTIF_ID = 8903
         private const val WEEKLY_SUMMARY_NOTIF_ID = 9001
     }

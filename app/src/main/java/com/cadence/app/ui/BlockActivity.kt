@@ -2,6 +2,7 @@ package com.cadence.app.ui
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -67,7 +68,6 @@ import com.cadence.app.domain.AppThemeMode
 import com.cadence.app.domain.LockReason
 import com.cadence.app.domain.formatDurationClock
 import com.cadence.app.domain.formatDurationShort
-import com.cadence.app.service.CadenceAccessibilityService
 import com.cadence.app.ui.components.AppIconView
 import com.cadence.app.ui.components.CadenceCard
 import com.cadence.app.ui.components.CadenceIcons
@@ -100,6 +100,12 @@ class BlockActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
         enableEdgeToEdge()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -197,16 +203,11 @@ class BlockActivity : ComponentActivity() {
     }
 
     private fun goHomeAndFinish() {
-        val service = CadenceAccessibilityService.current()
-        if (service != null) {
-            service.goHome()
-        } else {
-            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_HOME)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            startActivity(homeIntent)
+        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
         }
+        startActivity(homeIntent)
         finish()
     }
 

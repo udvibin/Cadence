@@ -62,7 +62,7 @@ class AlarmScheduler(private val context: Context) {
 
     private fun scheduleExactOrFallback(triggerAtEpochMs: Long, pi: PendingIntent) {
         // Uses inexact-idle alarm: zero SCHEDULE_EXACT_ALARM permission required,
-        // while real-time app enforcement stays exact via AccessibilityService + Handler.
+        // while real-time app enforcement stays exact via the monitor service + Handler.
         runCatching {
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtEpochMs, pi)
         }

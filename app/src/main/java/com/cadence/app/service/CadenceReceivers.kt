@@ -61,7 +61,6 @@ class CadenceAlarmReceiver : BroadcastReceiver() {
                         container.stopFocusMode(syncWidgets = true)
                     }
                     AlarmScheduler.ACTION_SCHEDULE_BOUNDARY -> {
-                        CadenceAccessibilityService.current()?.resetLastHandledPackage()
                         CadenceMonitorService.current()?.resetLastForegroundPackage()
                         container.sessionEngine.reevaluateCurrentForeground()
                         container.rescheduleNextScheduleAlarm()

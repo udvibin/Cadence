@@ -1,9 +1,11 @@
 package com.cadence.app
 
+import android.app.Notification
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import com.cadence.app.data.BackupManager
 import com.cadence.app.data.InstalledAppsRepository
 import com.cadence.app.data.ScreenTimeRepository
@@ -12,7 +14,6 @@ import com.cadence.app.data.db.CadenceDatabase
 import com.cadence.app.data.db.DailyUsageEntity
 import com.cadence.app.data.prefs.CadenceSettingsStore
 import com.cadence.app.domain.AppLockStatus
-import com.cadence.app.domain.EnforcementMode
 import com.cadence.app.domain.EngineCallback
 import com.cadence.app.domain.EngineClock
 import com.cadence.app.domain.GlobalSettings
@@ -21,10 +22,10 @@ import com.cadence.app.domain.ScheduleEvaluator
 import com.cadence.app.domain.SessionEngine
 import com.cadence.app.domain.TimerScheduler
 import com.cadence.app.service.AlarmScheduler
-import com.cadence.app.service.CadenceAccessibilityService
 import com.cadence.app.service.CadenceMonitorService
 import com.cadence.app.service.LockNowTileService
 import com.cadence.app.service.ReminderManager
+import com.cadence.app.ui.BlockActivity
 import com.cadence.app.widget.WidgetUpdater
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +59,10 @@ class CadenceContainer(private val appContext: Context) {
 
     @Volatile
     var currentSettingsSnapshot: GlobalSettings = GlobalSettings()
+        private set
+
+    @Volatile
+    var currentFocusNotification: Notification? = null
         private set
 
     private val hydratedDeferred = CompletableDeferred<Unit>()
@@ -99,11 +104,11 @@ class CadenceContainer(private val appContext: Context) {
             override fun onEnforceLock(packageName: String, status: AppLockStatus) {
                 reminderManager.clearReminder(packageName)
                 reminderManager.vibrateLockConfirmation()
-                val a11yService = CadenceAccessibilityService.current()
-                if (a11yService != null) {
-                    a11yService.launchBlockScreen(packageName, status)
-                } else {
-                    CadenceMonitorService.current()?.launchBlockScreen(packageName, status)
+                val monitor = CadenceMonitorService.current()
+                if (monitor != null) {
+                    monitor.launchBlockScreen(packageName, status)
+                } else if (Settings.canDrawOverlays(appContext)) {
+                    runCatching { appContext.startActivity(BlockActivity.createIntent(appContext, packageName, status)) }
                 }
                 bumpStateAndWidgets()
             }
@@ -114,20 +119,11 @@ class CadenceContainer(private val appContext: Context) {
                 pauseDurationSec: Int
             ) {
                 reminderManager.vibrateGentlePulse()
-                val a11yService = CadenceAccessibilityService.current()
-                if (a11yService != null) {
-                    a11yService.launchMindfulPauseScreen(
-                        targetPackage = packageName,
-                        openCountToday = openCountToday,
-                        pauseDurationSec = pauseDurationSec
-                    )
-                } else {
-                    CadenceMonitorService.current()?.launchMindfulPauseScreen(
-                        targetPackage = packageName,
-                        openCountToday = openCountToday,
-                        pauseDurationSec = pauseDurationSec
-                    )
-                }
+                CadenceMonitorService.current()?.launchMindfulPauseScreen(
+                    targetPackage = packageName,
+                    openCountToday = openCountToday,
+                    pauseDurationSec = pauseDurationSec
+                )
             }
 
             override fun onTriggerReminder(
@@ -205,7 +201,7 @@ class CadenceContainer(private val appContext: Context) {
                 launchable = emptySet(),
                 safetyExempt = buildSafetyExemptPackages()
             )
-            // Unblock UI, AccessibilityService & widgets immediately after Room + DataStore hydrate
+            // Unblock UI & widgets immediately after Room + DataStore hydrate
             hydratedDeferred.complete(Unit)
             observeLiveChanges()
 
@@ -345,7 +341,7 @@ class CadenceContainer(private val appContext: Context) {
         if (current.lockNowActive && !hasLockNowTargets()) {
             settingsStore.setLockNow(active = false, untilEpochMs = null)
             alarmScheduler.scheduleLockNowExpiry(null)
-            reminderManager.cancelFocusSessionNotification()
+            hideFocusNotification()
             currentSettingsSnapshot = current.copy(
                 lockNowActive = false,
                 lockNowUntilEpochMs = null,
@@ -355,12 +351,35 @@ class CadenceContainer(private val appContext: Context) {
         }
     }
 
+    /** Single source of truth for the one Focus/monitor notification (never duplicates). */
+    private fun hideFocusNotification() {
+        currentFocusNotification = null
+        val monitor = CadenceMonitorService.current()
+        if (monitor != null) {
+            runCatching { monitor.refreshForeground() }
+        } else {
+            reminderManager.cancelFocusSessionNotification()
+        }
+    }
+
+    private fun showFocusNotification(notification: Notification?) {
+        currentFocusNotification = notification
+        val monitor = CadenceMonitorService.current()
+        if (monitor != null) {
+            runCatching { monitor.refreshForeground() }
+        } else if (notification != null) {
+            reminderManager.postFocusNotification(notification)
+        } else {
+            reminderManager.cancelFocusSessionNotification()
+        }
+    }
+
     suspend fun syncFocusNotification(settings: GlobalSettings = currentSettingsSnapshot) {
         val nowMs = System.currentTimeMillis()
         val isActive = settings.lockNowActive &&
             (settings.lockNowUntilEpochMs == null || settings.lockNowUntilEpochMs > nowMs)
         if (!isActive) {
-            reminderManager.cancelFocusSessionNotification()
+            hideFocusNotification()
             return
         }
         val scopeSummary = if (settings.lockNowAllowlistMode) {
@@ -381,11 +400,13 @@ class CadenceContainer(private val appContext: Context) {
             if (count > 0) "Blocking $count app${if (count == 1) "" else "s"}" else "Blocking paced apps"
         }
         val canStopEarly = !(settings.strictModeEnabled && settings.lockNowUntilEpochMs != null)
-        reminderManager.showFocusSessionNotification(
-            untilEpochMs = settings.lockNowUntilEpochMs,
-            startedAtEpochMs = settings.lockNowStartedAtEpochMs ?: nowMs,
-            scopeSummary = scopeSummary,
-            canStopEarly = canStopEarly
+        showFocusNotification(
+            reminderManager.buildFocusSessionNotification(
+                untilEpochMs = settings.lockNowUntilEpochMs,
+                startedAtEpochMs = settings.lockNowStartedAtEpochMs ?: nowMs,
+                scopeSummary = scopeSummary,
+                canStopEarly = canStopEarly
+            )
         )
     }
 
@@ -403,7 +424,7 @@ class CadenceContainer(private val appContext: Context) {
         )
         settingsStore.setLockNow(active = false, untilEpochMs = null, startedAtEpochMs = null)
         alarmScheduler.scheduleLockNowExpiry(null)
-        reminderManager.cancelFocusSessionNotification()
+        hideFocusNotification()
         sessionEngine.updateSettings(currentSettingsSnapshot)
         syncMonitorService(currentSettingsSnapshot)
         if (syncWidgets) {
@@ -471,7 +492,6 @@ class CadenceContainer(private val appContext: Context) {
         syncFocusNotification(currentSettingsSnapshot)
         syncMonitorService(currentSettingsSnapshot)
         if (nextActive) {
-            CadenceAccessibilityService.current()?.resetLastHandledPackage()
             CadenceMonitorService.current()?.resetLastForegroundPackage()
             sessionEngine.reevaluateCurrentForeground()
         }
@@ -492,7 +512,7 @@ class CadenceContainer(private val appContext: Context) {
         if (current.lockNowActive && until != null && until <= System.currentTimeMillis()) {
             settingsStore.setLockNow(false, null, null)
             alarmScheduler.scheduleLockNowExpiry(null)
-            reminderManager.cancelFocusSessionNotification()
+            hideFocusNotification()
             currentSettingsSnapshot = current.copy(
                 lockNowActive = false,
                 lockNowUntilEpochMs = null,
@@ -553,22 +573,7 @@ class CadenceContainer(private val appContext: Context) {
         scope.launch { onDateOrClockChanged() }
     }
 
-    suspend fun setEnforcementMode(mode: EnforcementMode) {
-        awaitInitialHydration()
-        settingsStore.setEnforcementMode(mode)
-        if (mode == EnforcementMode.BANKING_SAFE) {
-            CadenceAccessibilityService.current()?.pauseForBanking()
-        }
-        val s = settingsStore.getCurrent()
-        currentSettingsSnapshot = s
-        syncMonitorService(s)
-    }
-
     suspend fun syncMonitorService(settings: GlobalSettings = currentSettingsSnapshot) {
-        if (settings.enforcementMode != EnforcementMode.BANKING_SAFE) {
-            runCatching { CadenceMonitorService.stop(appContext) }
-            return
-        }
         val nowMs = System.currentTimeMillis()
         val focusRunning = settings.lockNowActive &&
             (settings.lockNowUntilEpochMs == null || settings.lockNowUntilEpochMs > nowMs)

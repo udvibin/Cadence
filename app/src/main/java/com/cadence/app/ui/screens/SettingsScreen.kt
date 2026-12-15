@@ -57,7 +57,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.cadence.app.domain.AppThemeMode
-import com.cadence.app.domain.EnforcementMode
 import com.cadence.app.domain.ScheduleEvaluator
 import com.cadence.app.domain.formatDurationShort
 import com.cadence.app.ui.CadenceViewModel
@@ -101,7 +100,6 @@ fun SettingsScreen(
 
     var permissionsExpanded by remember(health.allCoreGranted) { mutableStateOf(!health.allCoreGranted) }
     var showAppearanceDialog by remember { mutableStateOf(false) }
-    var showEnforcementDialog by remember { mutableStateOf(false) }
     var showWeeklyDialog by remember { mutableStateOf(false) }
     var showDefaultsSheet by remember { mutableStateOf(false) }
     var showExcludedPicker by remember { mutableStateOf(false) }
@@ -208,57 +206,21 @@ fun SettingsScreen(
                                 HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
                                 PermissionStatusRow(
                                     title = "Usage Access",
-                                    subtitle = "Zero-polling system screen time & weekly stats",
+                                    subtitle = "Screen time stats & instant app-timer detection",
                                     granted = health.usageAccessGranted,
                                     icon = CadenceIcons.QueryStats,
                                     accentColor = CadenceColors.Indigo,
                                     onAction = { runCatching { context.startActivity(PermissionChecker.usageAccessIntent(context)) } }
                                 )
                                 HorizontalDivider(color = borderCol.copy(alpha = 0.45f))
-                                if (settings.enforcementMode == EnforcementMode.BANKING_SAFE) {
-                                    PermissionStatusRow(
-                                        title = "Display over other apps",
-                                        subtitle = "Shows timer shields in Banking-Safe Mode (no Accessibility needed)",
-                                        granted = health.overlayGranted,
-                                        icon = Icons.Rounded.Lock,
-                                        accentColor = CadenceColors.Indigo,
-                                        onAction = {
-                                            runCatching { context.startActivity(PermissionChecker.overlaySettingsIntent(context)) }
-                                        }
-                                    )
-                                } else {
-                                    PermissionStatusRow(
-                                        title = "Accessibility Service",
-                                        subtitle = "Instant app detection & block enforcement",
-                                        granted = health.accessibilityEnabled,
-                                        icon = CadenceIcons.Accessibility,
-                                        accentColor = CadenceColors.Cyan,
-                                        onAction = { runCatching { context.startActivity(PermissionChecker.accessibilitySettingsIntent()) } }
-                                    )
-                                    if (health.accessibilityEnabled) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(bottom = 8.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "Banking app warning?",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                TextButton(onClick = { viewModel.pauseAccessibilityForBanking() }) {
-                                                    Text("Pause now", color = CadenceColors.indigoAccent())
-                                                }
-                                                TextButton(onClick = { showEnforcementDialog = true }) {
-                                                    Text("Banking-Safe", color = CadenceColors.indigoAccent())
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                PermissionStatusRow(
+                                    title = "Display over other apps",
+                                    subtitle = "Snaps timer & Focus shields instantly over locked apps",
+                                    granted = health.overlayGranted,
+                                    icon = Icons.Rounded.Lock,
+                                    accentColor = CadenceColors.Cyan,
+                                    onAction = { runCatching { context.startActivity(PermissionChecker.overlaySettingsIntent(context)) } }
+                                )
                                 HorizontalDivider(color = borderCol.copy(alpha = 0.45f))
                                 PermissionStatusRow(
                                     title = "Notifications",
@@ -300,16 +262,14 @@ fun SettingsScreen(
                         )
                         HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
 
-                        // Enforcement Mode: Accessibility vs Banking-Safe Mode (for HSBC / banking apps)
+                        // Background monitor icon: hide the silent status-bar icon in one tap
                         SettingValueRow(
-                            title = "Enforcement mode",
-                            subtitle = if (settings.enforcementMode == EnforcementMode.BANKING_SAFE) {
-                                "No Accessibility permission needed — banking app friendly"
-                            } else {
-                                "Instant Accessibility detection"
-                            },
-                            valueText = if (settings.enforcementMode == EnforcementMode.BANKING_SAFE) "Banking-Safe" else "Accessibility",
-                            onClick = { showEnforcementDialog = true }
+                            title = "Background monitor icon",
+                            subtitle = "Silent while a timer or lock is active — hide it in one tap",
+                            valueText = "Hide",
+                            onClick = {
+                                runCatching { context.startActivity(PermissionChecker.monitorChannelSettingsIntent(context)) }
+                            }
                         )
                         HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
 
@@ -424,7 +384,7 @@ fun SettingsScreen(
             // Quiet Privacy Footer
             item {
                 Text(
-                    text = "100% offline · Zero internet permission · Zero polling",
+                    text = "100% offline · Zero internet · Zero Accessibility",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -470,52 +430,6 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showAppearanceDialog = false }) { Text("Close") }
-            }
-        )
-    }
-
-    // Enforcement Mode Dialog (Standard Accessibility vs Banking-Safe Mode)
-    if (showEnforcementDialog) {
-        AlertDialog(
-            onDismissRequest = { showEnforcementDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            title = { Text("Enforcement mode") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Some banking apps (such as HSBC) block access while any Accessibility Service is turned on. Banking-Safe Mode switches enforcement to Usage Access so your bank opens normally.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    EnforcementMode.entries.forEach { mode ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    viewModel.setEnforcementMode(mode)
-                                    showEnforcementDialog = false
-                                }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = settings.enforcementMode == mode,
-                                onClick = {
-                                    viewModel.setEnforcementMode(mode)
-                                    showEnforcementDialog = false
-                                }
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(mode.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                Text(mode.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showEnforcementDialog = false }) { Text("Close") }
             }
         )
     }

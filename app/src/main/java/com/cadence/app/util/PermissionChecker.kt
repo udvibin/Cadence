@@ -2,7 +2,6 @@ package com.cadence.app.util
 
 import android.Manifest
 import android.app.AppOpsManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,27 +10,21 @@ import android.os.Build
 import android.os.Process
 import android.provider.Settings
 import androidx.core.content.ContextCompat
-import com.cadence.app.domain.EnforcementMode
 import com.cadence.app.domain.PermissionHealth
-import com.cadence.app.service.CadenceAccessibilityService
+import com.cadence.app.service.CadenceMonitorService
 
 /**
- * Checks strictly the permissions Cadence uses:
- * 1. Usage Access (screen time charts + Banking-Safe foreground detection)
- * 2. Accessibility Service (Standard Mode) OR Display Over Other Apps (optional in Banking-Safe Mode)
+ * Checks strictly the permissions Cadence uses (zero Accessibility):
+ * 1. Usage Access (screen time + instant foreground app detection)
+ * 2. Display over other apps (instantly shows the lock shield over a blocked app)
  * 3. Notifications (Focus countdown, pre-expiry nudges & weekly digest)
  */
 object PermissionChecker {
 
-    fun checkHealth(
-        context: Context,
-        enforcementMode: EnforcementMode = EnforcementMode.ACCESSIBILITY
-    ): PermissionHealth = PermissionHealth(
+    fun checkHealth(context: Context): PermissionHealth = PermissionHealth(
         usageAccessGranted = hasUsageAccess(context),
-        accessibilityEnabled = isAccessibilityEnabled(context),
-        notificationsGranted = hasNotificationPermission(context),
-        overlayGranted = hasOverlayPermission(context),
-        enforcementMode = enforcementMode
+        overlayGranted = Settings.canDrawOverlays(context),
+        notificationsGranted = hasNotificationPermission(context)
     )
 
     fun hasUsageAccess(context: Context): Boolean {
@@ -53,18 +46,6 @@ object PermissionChecker {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    fun isAccessibilityEnabled(context: Context): Boolean {
-        val expected = ComponentName(context, CadenceAccessibilityService::class.java)
-        val enabled = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        return enabled.split(':').any { entry ->
-            val parsed = ComponentName.unflattenFromString(entry)
-            parsed == expected || entry.equals(expected.flattenToString(), ignoreCase = true)
-        }
-    }
-
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -84,14 +65,17 @@ object PermissionChecker {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
-    fun accessibilitySettingsIntent(): Intent =
-        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-
     fun overlaySettingsIntent(context: Context): Intent =
         Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
             data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    /** Lets the user hide the silent background-monitor icon in one tap (service keeps running). */
+    fun monitorChannelSettingsIntent(context: Context): Intent =
+        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            putExtra(Settings.EXTRA_CHANNEL_ID, CadenceMonitorService.CHANNEL_MONITOR)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 }

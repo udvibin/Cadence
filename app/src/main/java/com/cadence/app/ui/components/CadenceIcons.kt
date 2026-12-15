@@ -35,29 +35,6 @@ object CadenceIcons {
         }
     }
 
-    val Timer: ImageVector by lazy {
-        icon("Timer") {
-            moveTo(9f, 2f); horizontalLineToRelative(6f); verticalLineToRelative(2f); horizontalLineTo(9f); close()
-            moveTo(19.03f, 7.39f)
-            lineToRelative(1.42f, -1.42f)
-            curveToRelative(-0.43f, -0.51f, -0.9f, -0.99f, -1.41f, -1.41f)
-            lineToRelative(-1.42f, 1.42f)
-            curveTo(16.07f, 4.74f, 14.12f, 4f, 12f, 4f)
-            curveToRelative(-4.97f, 0f, -9f, 4.03f, -9f, 9f)
-            reflectiveCurveToRelative(4.02f, 9f, 9f, 9f)
-            reflectiveCurveToRelative(9f, -4.03f, 9f, -9f)
-            curveToRelative(0f, -2.12f, -0.74f, -4.07f, -1.97f, -5.61f)
-            close()
-            moveTo(12f, 20f)
-            curveToRelative(-3.87f, 0f, -7f, -3.13f, -7f, -7f)
-            reflectiveCurveToRelative(3.13f, -7f, 7f, -7f)
-            reflectiveCurveToRelative(7f, 3.13f, 7f, 7f)
-            reflectiveCurveToRelative(-3.13f, 7f, -7f, 7f)
-            close()
-            moveTo(11f, 8f); horizontalLineToRelative(2f); verticalLineToRelative(6f); horizontalLineTo(11f); close()
-        }
-    }
-
     val HourglassFilled: ImageVector by lazy {
         icon("HourglassFilled") {
             moveTo(6f, 2f); verticalLineToRelative(6f); lineToRelative(4f, 4f); lineToRelative(-4f, 4f); verticalLineToRelative(6f)
@@ -72,25 +49,6 @@ object CadenceIcons {
             horizontalLineToRelative(12f); verticalLineToRelative(-6f); lineToRelative(-4f, -4f); lineToRelative(4f, -4f); verticalLineTo(2f); close()
             moveTo(16f, 16.5f); verticalLineTo(20f); horizontalLineTo(8f); verticalLineToRelative(-3.5f); lineToRelative(4f, -4f); close()
             moveTo(12f, 11.5f); lineToRelative(-4f, -4f); verticalLineTo(4f); horizontalLineToRelative(8f); verticalLineToRelative(3.5f); close()
-        }
-    }
-
-    val LockOpen: ImageVector by lazy {
-        icon("LockOpen") {
-            moveTo(18f, 8f); horizontalLineToRelative(-1f); verticalLineTo(6f)
-            curveToRelative(0f, -2.76f, -2.24f, -5f, -5f, -5f)
-            curveToRelative(-2.28f, 0f, -4.27f, 1.54f, -4.84f, 3.75f)
-            lineToRelative(1.94f, 0.5f)
-            curveTo(9.44f, 3.92f, 10.62f, 3f, 12f, 3f)
-            curveToRelative(1.66f, 0f, 3f, 1.34f, 3f, 3f)
-            verticalLineToRelative(2f); horizontalLineTo(6f)
-            curveToRelative(-1.1f, 0f, -2f, 0.9f, -2f, 2f); verticalLineToRelative(10f)
-            curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f); horizontalLineToRelative(12f)
-            curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f); verticalLineTo(10f)
-            curveToRelative(0f, -1.1f, -0.9f, -2f, -2f, -2f); close()
-            moveTo(18f, 20f); horizontalLineTo(6f); verticalLineTo(10f); horizontalLineToRelative(12f); close()
-            moveTo(12f, 17f); curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f); reflectiveCurveToRelative(-0.9f, -2f, -2f, -2f)
-            reflectiveCurveToRelative(-2f, 0.9f, -2f, 2f); reflectiveCurveToRelative(0.9f, 2f, 2f, 2f); close()
         }
     }
 
@@ -204,16 +162,6 @@ object CadenceIcons {
             lineToRelative(-0.55f, -0.83f); lineToRelative(-3.8f, 6.18f); lineToRelative(-3.01f, -3.52f)
             lineToRelative(-3.63f, 5.81f); lineTo(1f, 17f); lineToRelative(5f, -8f); lineToRelative(3f, 3.5f)
             lineTo(13f, 6f); close()
-        }
-    }
-
-    val Accessibility: ImageVector by lazy {
-        icon("Accessibility") {
-            moveTo(12f, 2f); curveToRelative(1.1f, 0f, 2f, 0.9f, 2f, 2f); reflectiveCurveToRelative(-0.9f, 2f, -2f, 2f)
-            reflectiveCurveToRelative(-2f, -0.9f, -2f, -2f); reflectiveCurveToRelative(0.9f, -2f, 2f, -2f); close()
-            moveTo(21f, 9f); horizontalLineToRelative(-6f); verticalLineToRelative(13f); horizontalLineToRelative(-2f)
-            verticalLineToRelative(-6f); horizontalLineToRelative(-2f); verticalLineToRelative(6f); horizontalLineTo(9f)
-            verticalLineTo(9f); horizontalLineTo(3f); verticalLineTo(7f); horizontalLineToRelative(18f); close()
         }
     }
 

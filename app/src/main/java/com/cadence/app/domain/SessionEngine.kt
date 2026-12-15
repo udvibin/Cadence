@@ -269,7 +269,30 @@ class SessionEngine(
     }
 
     /**
-     * Called when AccessibilityService observes a new foreground app package.
+     * True while Focus is running or any enabled rule/profile/schedule currently locks an app.
+     * The monitor service uses this to poll at turbo speed only when a lock could actually fire.
+     */
+    @Synchronized
+    fun hasActiveLockOrFocus(): Boolean {
+        if (isLockNowActiveAndUnexpiredLocked()) return true
+        for (pkg in rulesByPkg.keys) {
+            if (evaluateLockStatusLocked(pkg).isLocked) return true
+        }
+        for (p in profiles) {
+            if (!p.profile.isEnabled) continue
+            for (a in p.apps) {
+                if (evaluateLockStatusLocked(a.packageName).isLocked) return true
+            }
+        }
+        for (w in perAppSchedules) {
+            val pkg = w.packageName ?: continue
+            if (w.isEnabled && evaluateLockStatusLocked(pkg).isLocked) return true
+        }
+        return false
+    }
+
+    /**
+     * Called when the foreground-app monitor observes a new foreground app package.
      */
     @Synchronized
     fun onForegroundAppChanged(packageName: String) {
