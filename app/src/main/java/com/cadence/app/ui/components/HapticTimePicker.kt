@@ -1,6 +1,12 @@
 package com.cadence.app.ui.components
 
+import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -46,6 +52,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -85,6 +92,8 @@ fun HapticWheelColumn(
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = safeInitial)
     val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
     val view = LocalView.current
+    val context = LocalContext.current
+    val wheelTick = remember(context) { buildWheelTickPlayer(context) }
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -107,7 +116,7 @@ fun HapticWheelColumn(
     LaunchedEffect(centeredIndex, isEditing) {
         if (!isEditing && centeredIndex != lastReportedIndex && values.isNotEmpty()) {
             lastReportedIndex = centeredIndex
-            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            wheelTick(view)
             onValueSelected(values[centeredIndex])
         }
     }
@@ -445,4 +454,45 @@ fun HapticDurationPickerDialog(
             }
         }
     )
+}
+
+/**
+ * Pre-builds a zero-allocation, punchy mechanical tick for time-wheel scrolling
+ * (stronger and crisper on flagship linear haptic motors than subtle CLOCK_TICK).
+ */
+private fun buildWheelTickPlayer(context: Context): (View) -> Unit {
+    val vibrator = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }.getOrNull()?.takeIf { it.hasVibrator() }
+
+    val effect: VibrationEffect? = vibrator?.let { vib ->
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                vib.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK) -> {
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.85f)
+                    .compose()
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+            }
+            else -> {
+                VibrationEffect.createOneShot(14L, 210)
+            }
+        }
+    }
+
+    return { view ->
+        if (vibrator != null && effect != null) {
+            runCatching { vibrator.vibrate(effect) }
+                .onFailure { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+        } else {
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+    }
 }
