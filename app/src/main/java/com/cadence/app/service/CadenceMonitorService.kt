@@ -68,7 +68,7 @@ class CadenceMonitorService : Service() {
     private var lastFallbackPkg: String? = null
     private var lastFallbackElapsedMs = 0L
     private var lastBannerPkg: String? = null
-    private var lastRecentsBannerPkg: String? = null
+    private var lastPausedBannerTs = 0L
 
     @Volatile private var imePackages: Set<String> = emptySet()
     @Volatile private var launcherPackages: Set<String> = emptySet()
@@ -187,7 +187,7 @@ class CadenceMonitorService : Service() {
         lastHandledResumeTs = 0L
         lastFallbackPkg = null
         lastBannerPkg = null
-        lastRecentsBannerPkg = null
+        lastPausedBannerTs = 0L
         forceLockRecheck = true
     }
 
@@ -334,6 +334,8 @@ class CadenceMonitorService : Service() {
         val ev = reusableEvent
         var latestPkg: String? = null
         var latestTs = 0L
+        var pausedActivePkgTs = 0L
+        val currentFg = lastForegroundPkg
         while (events.hasNextEvent()) {
             events.getNextEvent(ev)
             val type = ev.eventType
@@ -345,18 +347,51 @@ class CadenceMonitorService : Service() {
                     latestTs = ev.timeStamp
                     latestPkg = p
                 }
+            } else if (
+                currentFg != null &&
+                ev.packageName == currentFg &&
+                (type == UsageEvents.Event.ACTIVITY_PAUSED ||
+                    @Suppress("DEPRECATION") (type == UsageEvents.Event.MOVE_TO_BACKGROUND)) &&
+                ev.timeStamp > pausedActivePkgTs
+            ) {
+                pausedActivePkgTs = ev.timeStamp
             }
         }
+
+        // Detect swipe-up-and-hold into Recents/App Switcher IMMEDIATELY on ACTIVITY_PAUSED
+        // even before the system launcher emits ACTIVITY_RESUMED (e.g., Samsung One UI Recents)!
+        if (currentFg != null &&
+            pausedActivePkgTs > lastHandledResumeTs &&
+            pausedActivePkgTs > lastPausedBannerTs &&
+            (latestPkg == null || latestPkg == currentFg || latestTs < pausedActivePkgTs)
+        ) {
+            lastPausedBannerTs = pausedActivePkgTs
+            if (container.currentSettingsSnapshot.showTimerBanner &&
+                currentFg !in launcherPackages &&
+                currentFg != packageName
+            ) {
+                val info = container.sessionEngine.getRemainingBannerInfo(currentFg)
+                    ?.takeIf { !container.sessionEngine.evaluateLockStatus(currentFg).isLocked }
+                if (info != null) {
+                    val label = container.installedApps.getAppLabel(currentFg)
+                    timerBanner?.show(label, info, liveTick = false, prominent = true, durationMs = 8_000L)
+                }
+            }
+        }
+
         val pkg = latestPkg ?: return
         if (latestTs > lastEventTs) lastEventTs = latestTs
 
         if (pkg != lastForegroundPkg) {
             handleForegroundDetected(container, pkg, latestTs, isNewPackage = true)
         } else if (latestTs > lastHandledResumeTs) {
-            // Same app resumed again (e.g. re-launched from Recents): re-enforce if locked
+            // Same app resumed again (e.g. returned from Recents or re-launched):
+            // re-enforce if locked, otherwise dismiss Recents pill cleanly.
             lastHandledResumeTs = latestTs
             if (container.sessionEngine.evaluateLockStatus(pkg).isLocked) {
                 container.sessionEngine.onForegroundAppChanged(pkg)
+            } else if (lastPausedBannerTs > 0L && latestTs > lastPausedBannerTs) {
+                timerBanner?.hide()
             }
         }
     }
@@ -428,32 +463,30 @@ class CadenceMonitorService : Service() {
         }
 
         if (pkg in launcherPackages) {
-            // User swiped to Recents / Home right after a timed app -> show Digital Wellbeing-style bottom pill
+            // User minimized to Recents / Home right after a timed app -> ALWAYS show prominent Indigo pill
+            lastBannerPkg = null
             val recent = if (prevPkg != null && prevPkg !in launcherPackages && prevPkg != packageName) {
                 container.sessionEngine.getRemainingBannerInfo(prevPkg)
                     ?.takeIf { !container.sessionEngine.evaluateLockStatus(prevPkg).isLocked }
             } else {
                 container.sessionEngine.getRecentTimedAppForRecentsBanner()
             }
-            if (recent != null && recent.packageName != lastRecentsBannerPkg) {
-                lastRecentsBannerPkg = recent.packageName
-                lastBannerPkg = null
+            if (recent != null) {
                 val label = container.installedApps.getAppLabel(recent.packageName)
-                timerBanner?.show(label, recent, liveTick = false, durationMs = 4_000L)
-            } else if (recent == null) {
+                timerBanner?.show(label, recent, liveTick = false, prominent = true, durationMs = 8_000L)
+            } else {
                 timerBanner?.hide()
             }
             return
         }
 
-        lastRecentsBannerPkg = null
         val snap = container.sessionEngine.getActiveSessionSnapshot()
         if (snap != null && snap.packageName == pkg) {
             val info = container.sessionEngine.getRemainingBannerInfo(pkg)
             if (info != null && pkg != lastBannerPkg) {
                 lastBannerPkg = pkg
                 val label = container.installedApps.getAppLabel(pkg)
-                timerBanner?.show(label, info, liveTick = true, durationMs = 4_500L)
+                timerBanner?.show(label, info, liveTick = true, prominent = false, durationMs = 4_500L)
             }
         } else {
             // Untimed app (banking, UPI, system, Cadence, etc.) -> NEVER show banner!
@@ -473,7 +506,7 @@ class CadenceMonitorService : Service() {
                         lastForegroundPkg = null
                         lastEventTs = 0L
                         lastBannerPkg = null
-                        lastRecentsBannerPkg = null
+                        lastPausedBannerTs = 0L
                         timerBanner?.hide()
                         (application as? CadenceApp)?.container?.let {
                             it.sessionEngine.onScreenOff()

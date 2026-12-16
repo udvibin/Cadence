@@ -294,7 +294,7 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun setMindfulPause(enabled: Boolean, threshold: Int = 10, durationSec: Int = 5) {
+    fun setMindfulPause(enabled: Boolean, threshold: Int = 20, durationSec: Int = 5) {
         viewModelScope.launch {
             container.settingsStore.setMindfulPause(enabled, threshold, durationSec)
         }

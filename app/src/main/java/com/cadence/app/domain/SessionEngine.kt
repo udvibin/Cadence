@@ -491,11 +491,13 @@ class SessionEngine(
             }
         }
 
-        // Mindful Pause: ONLY for apps that have an active timer configured (> threshold opens today)
+        // Mindful Pause: ONLY for apps under an active timer or lock schedule (> threshold opens today)
         val appRule = rulesByPkg[packageName]
         val hasActiveTimer = appRule != null && appRule.isEnabled &&
             (appRule.dailyLimitSec != null || appRule.sessionBlockSec != null)
-        if (hasActiveTimer &&
+        val hasScheduleLock = perAppSchedules.any { it.isEnabled && it.packageName == packageName } ||
+            profiles.any { it.profile.isEnabled && it.apps.any { a -> a.packageName == packageName } }
+        if ((hasActiveTimer || hasScheduleLock) &&
             !isPostPauseReturn &&
             settings.mindfulPauseEnabled &&
             currentOpenCount > settings.mindfulPauseThreshold

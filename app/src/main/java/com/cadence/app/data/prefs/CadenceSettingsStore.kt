@@ -66,7 +66,7 @@ class CadenceSettingsStore(private val context: Context) {
             lockNowCustomPackages = prefs[Keys.LOCK_NOW_CUSTOM_PKGS] ?: emptySet(),
             lockNowAllowedPackages = prefs[Keys.LOCK_NOW_ALLOWED_PKGS] ?: emptySet(),
             mindfulPauseEnabled = prefs[Keys.MINDFUL_PAUSE_ENABLED] ?: true,
-            mindfulPauseThreshold = prefs[Keys.MINDFUL_PAUSE_THRESHOLD] ?: 10,
+            mindfulPauseThreshold = prefs[Keys.MINDFUL_PAUSE_THRESHOLD] ?: 20,
             mindfulPauseDurationSec = prefs[Keys.MINDFUL_PAUSE_DURATION_SEC] ?: 5,
             strictModeEnabled = prefs[Keys.STRICT_MODE] ?: false,
             defaultBlockSec = prefs[Keys.DEFAULT_BLOCK_SEC] ?: (5 * 60),

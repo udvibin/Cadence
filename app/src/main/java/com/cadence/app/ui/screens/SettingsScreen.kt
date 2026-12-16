@@ -76,6 +76,7 @@ private enum class DefaultPickerKind {
     GRACE,
     COOLDOWN,
     PASSES,
+    EMERGENCY_DURATION,
     MINDFUL_THRESHOLD
 }
 
@@ -102,6 +103,7 @@ fun SettingsScreen(
     var showAppearanceDialog by remember { mutableStateOf(false) }
     var showWeeklyDialog by remember { mutableStateOf(false) }
     var showDefaultsSheet by remember { mutableStateOf(false) }
+    var showEmergencyDialog by remember { mutableStateOf(false) }
     var showExcludedPicker by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
     var activeDefaultPicker by remember { mutableStateOf<DefaultPickerKind?>(null) }
@@ -350,6 +352,20 @@ fun SettingsScreen(
                         }
                         HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
 
+                        // Row 3c: Emergency passes (how many times & how long after lock)
+                        val emergencySummary = if (settings.defaultDailyPasses > 0) {
+                            "${settings.defaultDailyPasses} pass${if (settings.defaultDailyPasses == 1) "" else "es"}/day · ${formatDurationShort(settings.defaultEmergencyExtensionSec)} each"
+                        } else {
+                            "Off — no overrides when locked"
+                        }
+                        SettingValueRow(
+                            title = "Emergency passes",
+                            subtitle = emergencySummary,
+                            valueText = "Edit",
+                            onClick = { showEmergencyDialog = true }
+                        )
+                        HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+
                         // Row 4: Weekly summary (tap row to customize day/time/preview, toggle switch inline)
                         Row(
                             modifier = Modifier
@@ -588,8 +604,14 @@ fun SettingsScreen(
                 HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
                 SettingValueRow(
                     title = "Daily emergency passes",
-                    valueText = "${settings.defaultDailyPasses}",
+                    valueText = if (settings.defaultDailyPasses > 0) "${settings.defaultDailyPasses}" else "Off",
                     onClick = { activeDefaultPicker = DefaultPickerKind.PASSES }
+                )
+                HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+                SettingValueRow(
+                    title = "Emergency pass length",
+                    valueText = formatDurationShort(settings.defaultEmergencyExtensionSec),
+                    onClick = { activeDefaultPicker = DefaultPickerKind.EMERGENCY_DURATION }
                 )
                 HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
                 TimeOfDayPickerChip(
@@ -599,6 +621,40 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    // Emergency Passes Dialog (passes/day + duration per pass)
+    if (showEmergencyDialog) {
+        AlertDialog(
+            onDismissRequest = { showEmergencyDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            title = { Text("Emergency passes") },
+            text = {
+                Column {
+                    Text(
+                        "Choose how many times per day you can override a lock (10s hold) and how long each emergency pass lasts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+                    SettingValueRow(
+                        title = "Passes per day",
+                        valueText = if (settings.defaultDailyPasses > 0) "${settings.defaultDailyPasses}" else "Off",
+                        onClick = { activeDefaultPicker = DefaultPickerKind.PASSES }
+                    )
+                    HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+                    SettingValueRow(
+                        title = "Time per pass",
+                        valueText = formatDurationShort(settings.defaultEmergencyExtensionSec),
+                        onClick = { activeDefaultPicker = DefaultPickerKind.EMERGENCY_DURATION }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showEmergencyDialog = false }) { Text("Done") }
+            }
+        )
     }
 
     // Backup & Restore Dialog
@@ -744,13 +800,35 @@ fun SettingsScreen(
                 }
             )
         }
+        DefaultPickerKind.EMERGENCY_DURATION -> {
+            HapticDurationPickerDialog(
+                title = "Time per emergency pass",
+                mode = HapticPickerMode.MINUTES_ONLY,
+                initialValue = settings.defaultEmergencyExtensionSec,
+                minValue = 60,
+                maxValue = 30 * 60,
+                onDismiss = { activeDefaultPicker = null },
+                onConfirm = { sec ->
+                    viewModel.updateGlobalDefaults(
+                        blockSec = settings.defaultBlockSec,
+                        graceSec = settings.defaultGraceSec,
+                        cooldownSec = settings.defaultCooldownSec,
+                        dailyPasses = settings.defaultDailyPasses,
+                        emergencyExtSec = sec,
+                        reminderMode = settings.defaultReminderMode,
+                        reminderLeadsSec = settings.defaultReminderLeadTimesSec
+                    )
+                    activeDefaultPicker = null
+                }
+            )
+        }
         DefaultPickerKind.MINDFUL_THRESHOLD -> {
             HapticDurationPickerDialog(
                 title = "Pause after opens",
                 mode = HapticPickerMode.COUNT_ONLY,
                 initialValue = settings.mindfulPauseThreshold,
                 minValue = 1,
-                maxValue = 50,
+                maxValue = 100,
                 onDismiss = { activeDefaultPicker = null },
                 onConfirm = { opens ->
                     viewModel.setMindfulPause(

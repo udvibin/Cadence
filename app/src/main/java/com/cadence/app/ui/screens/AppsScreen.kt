@@ -252,7 +252,8 @@ private enum class RulePickerKind {
     DAILY_LIMIT,
     SESSION_BLOCK,
     GRACE_WINDOW,
-    COOLDOWN
+    COOLDOWN,
+    EMERGENCY_PASSES
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -284,6 +285,7 @@ fun AppRuleEditorSheet(
         else defaults.defaultReminderLeadTimesSec
     }
     var pinToWidget by remember { mutableStateOf(existingRule?.pinToWidget ?: false) }
+    var customEmergencyPasses by remember { mutableStateOf(existingRule?.customEmergencyPasses) }
 
     val schedules = remember { mutableStateListOf<ScheduleWindowEntity>().apply { addAll(existingSchedules) } }
 
@@ -429,6 +431,17 @@ fun AppRuleEditorSheet(
                         )
 
                         HorizontalDivider(color = borderCol.copy(alpha = 0.45f))
+                        SettingValueRow(
+                            title = "Emergency passes",
+                            subtitle = "Overrides per day after this app locks",
+                            valueText = customEmergencyPasses?.let {
+                                if (it == 0) "Off" else "$it / day"
+                            } ?: "Default (${defaults.defaultDailyPasses})",
+                            enabled = !strictLocked,
+                            onClick = { activePicker = RulePickerKind.EMERGENCY_PASSES }
+                        )
+
+                        HorizontalDivider(color = borderCol.copy(alpha = 0.45f))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -484,7 +497,7 @@ fun AppRuleEditorSheet(
                                 cooldownSec = cooldownSec,
                                 reminderMode = ReminderMode.NOTIFICATION_AND_HAPTIC.name,
                                 reminderLeadTimesCsv = formatLeadTimesCsv(leadTimes),
-                                customEmergencyPasses = existingRule?.customEmergencyPasses,
+                                customEmergencyPasses = customEmergencyPasses,
                                 pinToWidget = pinToWidget
                             ),
                             schedules.toList()
@@ -567,6 +580,25 @@ fun AppRuleEditorSheet(
                 },
                 onConfirm = { sec ->
                     cooldownSec = sec
+                    activePicker = null
+                }
+            )
+        }
+        RulePickerKind.EMERGENCY_PASSES -> {
+            HapticDurationPickerDialog(
+                title = "Emergency passes / day",
+                mode = HapticPickerMode.COUNT_ONLY,
+                initialValue = customEmergencyPasses ?: defaults.defaultDailyPasses,
+                minValue = 0,
+                maxValue = 10,
+                clearButtonLabel = "Default",
+                onDismiss = { activePicker = null },
+                onClear = {
+                    customEmergencyPasses = null
+                    activePicker = null
+                },
+                onConfirm = { count ->
+                    customEmergencyPasses = count
                     activePicker = null
                 }
             )
