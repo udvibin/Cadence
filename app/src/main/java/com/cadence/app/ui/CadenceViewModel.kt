@@ -226,6 +226,7 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
             }
+            container.syncMonitorServiceAsync()
             _statusMessage.value = "Saved pacing rule for ${container.installedApps.getAppLabel(rule.packageName)}"
         }
     }
@@ -297,6 +298,16 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             container.settingsStore.setMindfulPause(enabled, threshold, durationSec)
         }
+    }
+
+    fun setShowTimerBanner(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setShowTimerBanner(enabled)
+        }
+    }
+
+    fun ensureMonitorRunning() {
+        container.syncMonitorServiceAsync()
     }
 
     fun setLockNowCustomPackages(packages: Set<String>) {

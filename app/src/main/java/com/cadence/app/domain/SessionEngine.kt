@@ -269,6 +269,127 @@ class SessionEngine(
     }
 
     /**
+     * Watchdog invoked periodically by CadenceMonitorService while the screen is interactive.
+     * Guarantees an active session block or daily limit ALWAYS fires on time even if the OS
+     * throttles or delays Handler.postDelayed() under aggressive OEM power management.
+     */
+    @Synchronized
+    fun tickActiveSessionIfDue() {
+        val pkg = activePackage ?: return
+        checkDailyRolloverLocked()
+        if (activePackage != pkg) return
+        val nowEpoch = clock.epochMs()
+        val rule = rulesByPkg[pkg]?.takeIf { it.isEnabled }
+        val runtime = runtimeByPkg[pkg]
+        val delta = currentActiveElapsedSecLocked()
+        val blockElapsed = activeBlockBaseSec + delta
+        val dailyUsed = activeDailyBaseSec + delta
+
+        val emergencyExpired = (runtime?.emergencyUnlockUntilEpochMs ?: 0L) in 1L..nowEpoch
+        val dailyHit = rule?.dailyLimitSec != null && dailyUsed >= rule.dailyLimitSec
+        val blockHit = rule?.sessionBlockSec != null && blockElapsed >= rule.sessionBlockSec
+        val scheduleHit = evaluateLockStatusLocked(pkg).isLocked
+
+        if (emergencyExpired || dailyHit || blockHit || scheduleHit) {
+            onDeadlineFired(pkg)
+        }
+    }
+
+    /**
+     * Returns live remaining block & daily budget for [packageName] if it has an enabled timer,
+     * or null for untimed apps.
+     */
+    @Synchronized
+    fun getRemainingBannerInfo(packageName: String): RemainingBannerInfo? {
+        checkDailyRolloverLocked()
+        val rule = rulesByPkg[packageName]?.takeIf { it.isEnabled } ?: return null
+        if (rule.dailyLimitSec == null && rule.sessionBlockSec == null) return null
+
+        val nowElapsed = clock.elapsedRealtimeMs()
+        val nowEpoch = clock.epochMs()
+        val usage = usageByPkg[packageName] ?: DailyUsageEntity(currentDateKey, packageName)
+        val runtime = runtimeByPkg[packageName]
+
+        return if (activePackage == packageName) {
+            val delta = currentActiveElapsedSecLocked()
+            val dailyUsed = activeDailyBaseSec + delta
+            val blockElapsed = activeBlockBaseSec + delta
+            val dailyRem = rule.dailyLimitSec?.let { (it - dailyUsed).coerceAtLeast(0) }
+            val blockRem = rule.sessionBlockSec?.let { b ->
+                val raw = (b - blockElapsed).coerceAtLeast(0)
+                if (dailyRem != null) minOf(raw, dailyRem) else raw
+            }
+            RemainingBannerInfo(
+                packageName = packageName,
+                blockRemainingSec = blockRem,
+                dailyRemainingSec = dailyRem,
+                isInGrace = false
+            )
+        } else {
+            val graceMs = rule.graceWindowSec * 1000L
+            val lastBgElapsed = lastBackgroundElapsedByPkg[packageName]
+            val elapsedAwayMs = when {
+                lastBgElapsed != null && lastBgElapsed > 0L -> nowElapsed - lastBgElapsed
+                runtime != null && runtime.lastBackgroundEpochMs > 0L -> nowEpoch - runtime.lastBackgroundEpochMs
+                else -> Long.MAX_VALUE
+            }
+            val inGrace = runtime != null && runtime.activeBlockElapsedSec > 0 && elapsedAwayMs in 0..graceMs
+            val blockElapsed = if (inGrace) runtime!!.activeBlockElapsedSec else 0
+            val dailyRem = rule.dailyLimitSec?.let { (it - usage.totalForegroundSec).coerceAtLeast(0) }
+            val blockRem = rule.sessionBlockSec?.let { b ->
+                val raw = (b - blockElapsed).coerceAtLeast(0)
+                if (dailyRem != null) minOf(raw, dailyRem) else raw
+            }
+            RemainingBannerInfo(
+                packageName = packageName,
+                blockRemainingSec = blockRem,
+                dailyRemainingSec = dailyRem,
+                isInGrace = inGrace
+            )
+        }
+    }
+
+    /**
+     * Returns the most recently active timed app if it is still inside its grace window
+     * (used to show the Digital Wellbeing-style bottom remaining-time pill in Recents/Launcher).
+     */
+    @Synchronized
+    fun getRecentTimedAppForRecentsBanner(): RemainingBannerInfo? {
+        val nowElapsed = clock.elapsedRealtimeMs()
+        var bestPkg: String? = null
+        var bestBgElapsed = 0L
+        for ((pkg, bgElapsed) in lastBackgroundElapsedByPkg) {
+            val rule = rulesByPkg[pkg]?.takeIf { it.isEnabled } ?: continue
+            if (rule.dailyLimitSec == null && rule.sessionBlockSec == null) continue
+            // Show Recents banner if user left this timed app within the last 20 seconds (or grace window)
+            val windowMs = maxOf(rule.graceWindowSec * 1000L, 20_000L)
+            if (nowElapsed - bgElapsed in 0..windowMs && bgElapsed > bestBgElapsed) {
+                bestBgElapsed = bgElapsed
+                bestPkg = pkg
+            }
+        }
+        val pkg = bestPkg ?: return null
+        if (evaluateLockStatusLocked(pkg).isLocked) return null
+        return getRemainingBannerInfo(pkg)
+    }
+
+    @Synchronized
+    fun getExplicitlyManagedPackages(): Set<String> {
+        val set = HashSet<String>(rulesByPkg.size + 8)
+        for ((pkg, rule) in rulesByPkg) {
+            if (rule.isEnabled) set.add(pkg)
+        }
+        for (p in profiles) {
+            if (p.profile.isEnabled) p.apps.forEach { set.add(it.packageName) }
+        }
+        for (w in perAppSchedules) {
+            if (w.isEnabled) w.packageName?.let { set.add(it) }
+        }
+        set.addAll(settings.lockNowCustomPackages)
+        return set
+    }
+
+    /**
      * True while Focus is running or any enabled rule/profile/schedule currently locks an app.
      * The monitor service uses this to poll at turbo speed only when a lock could actually fire.
      */

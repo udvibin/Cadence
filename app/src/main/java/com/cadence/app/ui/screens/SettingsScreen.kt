@@ -315,6 +315,41 @@ fun SettingsScreen(
                         }
                         HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
 
+                        // Row 3b: Remaining-time bottom banner (current block + daily left)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Remaining-time banner",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = if (settings.showTimerBanner) {
+                                        "Shows block & daily time left on timed apps and Recents"
+                                    } else {
+                                        "Off — live timer still shows in notification shade"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (settings.showTimerBanner) {
+                                        CadenceColors.indigoAccent()
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Switch(
+                                checked = settings.showTimerBanner,
+                                onCheckedChange = { enabled -> viewModel.setShowTimerBanner(enabled) }
+                            )
+                        }
+                        HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+
                         // Row 4: Weekly summary (tap row to customize day/time/preview, toggle switch inline)
                         Row(
                             modifier = Modifier

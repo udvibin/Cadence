@@ -204,6 +204,77 @@ class ReminderManager(private val context: Context) {
         notificationManager.notify(FOCUS_SESSION_NOTIF_ID, notification)
     }
 
+    /**
+     * Live ticking notification shown on the unified foreground slot while inside a timed app,
+     * displaying both remaining block time and remaining daily budget with zero duplicate alerts.
+     */
+    fun buildActiveTimerNotification(
+        appLabel: String,
+        blockRemainingSec: Int?,
+        dailyRemainingSec: Int?
+    ): Notification? {
+        if (!PermissionChecker.hasNotificationPermission(context)) return null
+        ensureChannels()
+        val primarySec = when {
+            blockRemainingSec != null && dailyRemainingSec != null -> minOf(blockRemainingSec, dailyRemainingSec)
+            blockRemainingSec != null -> blockRemainingSec
+            dailyRemainingSec != null -> dailyRemainingSec
+            else -> return null
+        }.coerceAtLeast(1)
+
+        val showingBlockAsPrimary = blockRemainingSec != null &&
+            (dailyRemainingSec == null || blockRemainingSec <= dailyRemainingSec)
+        val suffix = if (showingBlockAsPrimary) "left in block" else "left today"
+        val subtitle = buildString {
+            append(appLabel)
+            if (showingBlockAsPrimary && dailyRemainingSec != null) {
+                append(" · ")
+                append(formatDurationShort(dailyRemainingSec))
+                append(" left today")
+            } else if (!showingBlockAsPrimary && blockRemainingSec != null) {
+                append(" · ")
+                append(formatDurationShort(blockRemainingSec))
+                append(" left in block")
+            } else {
+                append(" · Cadence timer active")
+            }
+        }
+
+        val elapsedNow = SystemClock.elapsedRealtime()
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPi = PendingIntent.getActivity(
+            context,
+            FOCUS_SESSION_NOTIF_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val customRv = RemoteViews(context.packageName, R.layout.notif_focus_active)
+        customRv.setChronometerCountDown(R.id.notif_chronometer, true)
+        customRv.setChronometer(R.id.notif_chronometer, elapsedNow + primarySec * 1000L, null, true)
+        customRv.setTextViewText(R.id.notif_countdown_suffix, suffix)
+        customRv.setTextViewText(R.id.notif_subtitle, subtitle)
+
+        return NotificationCompat.Builder(context, CHANNEL_FOCUS_SESSION)
+            .setSmallIcon(R.drawable.ic_cadence_timer)
+            .setContentTitle("$appLabel · ${formatDurationShort(primarySec)} $suffix")
+            .setContentText(subtitle)
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomContentView(customRv)
+            .setCustomBigContentView(customRv)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setColor(0xFF3B38C9.toInt())
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setShowWhen(false)
+            .setContentIntent(openPi)
+            .build()
+    }
+
     fun cancelFocusSessionNotification() {
         notificationManager.cancel(FOCUS_SESSION_NOTIF_ID)
     }

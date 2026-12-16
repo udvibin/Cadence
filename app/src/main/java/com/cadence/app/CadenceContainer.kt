@@ -107,8 +107,22 @@ class CadenceContainer(private val appContext: Context) {
                 val monitor = CadenceMonitorService.current()
                 if (monitor != null) {
                     monitor.launchBlockScreen(packageName, status)
-                } else if (Settings.canDrawOverlays(appContext)) {
-                    runCatching { appContext.startActivity(BlockActivity.createIntent(appContext, packageName, status)) }
+                    runCatching { monitor.refreshForeground() }
+                } else {
+                    val intent = BlockActivity.createIntent(appContext, packageName, status)
+                    if (Settings.canDrawOverlays(appContext)) {
+                        runCatching { appContext.startActivity(intent) }.onFailure {
+                            reminderManager.triggerBlockFallbackNotification(
+                                installedApps.getAppLabel(packageName),
+                                intent
+                            )
+                        }
+                    } else {
+                        reminderManager.triggerBlockFallbackNotification(
+                            installedApps.getAppLabel(packageName),
+                            intent
+                        )
+                    }
                 }
                 bumpStateAndWidgets()
             }
@@ -571,6 +585,13 @@ class CadenceContainer(private val appContext: Context) {
 
     fun onDateOrClockChangedAsync() {
         scope.launch { onDateOrClockChanged() }
+    }
+
+    fun syncMonitorServiceAsync() {
+        scope.launch {
+            awaitInitialHydration()
+            syncMonitorService(currentSettingsSnapshot)
+        }
     }
 
     suspend fun syncMonitorService(settings: GlobalSettings = currentSettingsSnapshot) {

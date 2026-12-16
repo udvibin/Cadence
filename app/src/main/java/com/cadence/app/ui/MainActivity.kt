@@ -121,6 +121,7 @@ private fun CadenceRoot(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPermissionsAndScreenTime()
+                viewModel.ensureMonitorRunning()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

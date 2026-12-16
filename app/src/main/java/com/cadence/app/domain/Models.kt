@@ -160,7 +160,16 @@ data class GlobalSettings(
     val excludedScreenTimePackages: Set<String> = emptySet(),
     val pinnedWidgetPackages: List<String> = emptyList(),
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    val onboardingCompleted: Boolean = false
+    val onboardingCompleted: Boolean = false,
+    val showTimerBanner: Boolean = true
+)
+
+@Immutable
+data class RemainingBannerInfo(
+    val packageName: String,
+    val blockRemainingSec: Int?,
+    val dailyRemainingSec: Int?,
+    val isInGrace: Boolean = false
 )
 
 @Immutable

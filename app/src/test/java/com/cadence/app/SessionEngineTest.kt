@@ -703,4 +703,87 @@ class SessionEngineTest {
         assertNotNull(outgoing)
         assertEquals(300, outgoing?.totalForegroundSec)
     }
+
+    @Test
+    fun watchdogTickEnforcesSessionBlockEvenIfHandlerTimerDelayed() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        engine.hydrate(
+            settings = GlobalSettings(),
+            rules = listOf(
+                AppRuleEntity(
+                    packageName = ig,
+                    dailyLimitSec = 45 * 60,
+                    sessionBlockSec = 5 * 60, // 5-minute block
+                    cooldownSec = 15 * 60,
+                    reminderLeadTimesCsv = ""
+                )
+            ),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(),
+            runtimeStates = emptyList()
+        )
+
+        engine.onForegroundAppChanged(ig)
+        // Simulate OEM delaying Handler callback: advance 5m WITHOUT firing scheduler.fire(clock)
+        clock.advanceSec(5 * 60)
+        assertTrue(cb.locks.isEmpty())
+
+        // Monitor watchdog ticks -> MUST enforce lock immediately!
+        engine.tickActiveSessionIfDue()
+        assertEquals(1, cb.locks.size)
+        assertEquals(ig, cb.locks[0].first)
+        assertEquals(LockReason.COOLDOWN, cb.locks[0].second.reason)
+    }
+
+    @Test
+    fun remainingBannerInfoReportsBothBlockAndDailyRemainingDuringActiveAndGrace() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val x = "com.twitter.android"
+        engine.hydrate(
+            settings = GlobalSettings(),
+            rules = listOf(
+                AppRuleEntity(
+                    packageName = x,
+                    dailyLimitSec = 45 * 60,
+                    sessionBlockSec = 5 * 60,
+                    graceWindowSec = 15,
+                    cooldownSec = 10 * 60,
+                    reminderLeadTimesCsv = ""
+                )
+            ),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = listOf(DailyUsageEntity("2026-12-14", x, totalForegroundSec = 10 * 60)),
+            runtimeStates = emptyList()
+        )
+
+        engine.onForegroundAppChanged(x)
+        clock.advanceSec(90) // 1m 30s into 5m block
+
+        val live = engine.getRemainingBannerInfo(x)
+        assertNotNull(live)
+        assertEquals(210, live?.blockRemainingSec) // 3m 30s left in block
+        assertEquals(33 * 60 + 30, live?.dailyRemainingSec) // 33m 30s left today
+        assertFalse(live?.isInGrace == true)
+
+        // Swipe to Recents/Launcher -> still inside 15s grace window -> Recents banner shows remaining block & daily
+        engine.onForegroundAppChanged("com.sec.android.app.launcher")
+        clock.advanceSec(5)
+        val recents = engine.getRecentTimedAppForRecentsBanner()
+        assertNotNull(recents)
+        assertEquals(x, recents?.packageName)
+        assertEquals(210, recents?.blockRemainingSec)
+        assertEquals(33 * 60 + 30, recents?.dailyRemainingSec)
+        assertTrue(recents?.isInGrace == true)
+    }
 }

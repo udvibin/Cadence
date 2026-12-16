@@ -51,6 +51,7 @@ class CadenceSettingsStore(private val context: Context) {
         val PINNED_WIDGET_PKGS = stringPreferencesKey("pinned_widget_pkgs")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val SHOW_TIMER_BANNER = booleanPreferencesKey("show_timer_banner")
     }
 
     val settingsFlow: Flow<GlobalSettings> = context.cadenceDataStore.data.map { prefs ->
@@ -88,7 +89,8 @@ class CadenceSettingsStore(private val context: Context) {
                 .map { it.trim() }
                 .filter { it.isNotEmpty() },
             themeMode = AppThemeMode.fromName(prefs[Keys.THEME_MODE]),
-            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            showTimerBanner = prefs[Keys.SHOW_TIMER_BANNER] ?: true
         )
     }
 
@@ -187,6 +189,10 @@ class CadenceSettingsStore(private val context: Context) {
         context.cadenceDataStore.edit { it[Keys.ONBOARDING_COMPLETED] = completed }
     }
 
+    suspend fun setShowTimerBanner(enabled: Boolean) {
+        context.cadenceDataStore.edit { it[Keys.SHOW_TIMER_BANNER] = enabled }
+    }
+
     suspend fun applyImportedSettings(settings: GlobalSettings) {
         context.cadenceDataStore.edit { prefs ->
             prefs[Keys.LOCK_NOW_ALLOWLIST_MODE] = settings.lockNowAllowlistMode
@@ -210,6 +216,7 @@ class CadenceSettingsStore(private val context: Context) {
             prefs[Keys.WEEKLY_SUMMARY_HOUR] = settings.weeklySummaryHour
             prefs[Keys.WEEKLY_SUMMARY_MIN] = settings.weeklySummaryMinute
             prefs[Keys.EXCLUDED_SCREEN_TIME_PKGS] = settings.excludedScreenTimePackages
+            prefs[Keys.SHOW_TIMER_BANNER] = settings.showTimerBanner
         }
     }
 }
