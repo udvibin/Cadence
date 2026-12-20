@@ -143,6 +143,7 @@ class ReminderManager(private val context: Context) {
         )
 
         val customRv = RemoteViews(context.packageName, R.layout.notif_focus_active)
+        applyNotificationTextColors(customRv)
         val fallbackSub: String
         if (untilEpochMs != null && untilEpochMs > nowMs) {
             val remMs = (untilEpochMs - nowMs).coerceAtLeast(1_000L)
@@ -260,6 +261,7 @@ class ReminderManager(private val context: Context) {
         )
 
         val customRv = RemoteViews(context.packageName, R.layout.notif_focus_active)
+        applyNotificationTextColors(customRv)
         customRv.setChronometerCountDown(R.id.notif_chronometer, true)
         customRv.setChronometer(R.id.notif_chronometer, elapsedNow + primarySec * 1000L, null, true)
         customRv.setTextViewText(R.id.notif_countdown_suffix, suffix)
@@ -286,6 +288,14 @@ class ReminderManager(private val context: Context) {
 
     fun cancelFocusSessionNotification() {
         notificationManager.cancel(FOCUS_SESSION_NOTIF_ID)
+    }
+
+    private fun applyNotificationTextColors(rv: RemoteViews) {
+        val primary = context.getColor(R.color.notif_text_primary)
+        val secondary = context.getColor(R.color.notif_text_secondary)
+        rv.setTextColor(R.id.notif_chronometer, primary)
+        rv.setTextColor(R.id.notif_countdown_suffix, primary)
+        rv.setTextColor(R.id.notif_subtitle, secondary)
     }
 
     fun triggerBlockFallbackNotification(appLabel: String, openBlockIntent: Intent) {

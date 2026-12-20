@@ -9,4 +9,6 @@
     <color name="widget_preview_btn_bg">#161922</color>
     <color name="widget_preview_btn_fg">#FFFFFF</color>
     <color name="widget_preview_center_bg">#E4DFD4</color>
+    <color name="notif_text_primary">#14171F</color>
+    <color name="notif_text_secondary">#525866</color>
 </resources>
