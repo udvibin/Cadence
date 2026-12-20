@@ -435,13 +435,14 @@ class CadenceContainer(private val appContext: Context) {
         )
     }
 
-    suspend fun stopFocusMode(syncWidgets: Boolean = true): Boolean {
+    suspend fun stopFocusMode(syncWidgets: Boolean = true, haptic: Boolean = true): Boolean {
         awaitInitialHydration()
         val current = settingsStore.getCurrent()
         if (!current.lockNowActive) return true
         if (current.strictModeEnabled && current.lockNowUntilEpochMs != null) {
             return false
         }
+        if (haptic) reminderManager.vibrateFocusToggle(activating = false)
         currentSettingsSnapshot = current.copy(
             lockNowActive = false,
             lockNowUntilEpochMs = null,
@@ -463,7 +464,11 @@ class CadenceContainer(private val appContext: Context) {
         return true
     }
 
-    suspend fun toggleLockNow(durationMinutes: Int? = null, syncWidgets: Boolean = false): Boolean {
+    suspend fun toggleLockNow(
+        durationMinutes: Int? = null,
+        syncWidgets: Boolean = false,
+        haptic: Boolean = true
+    ): Boolean {
         awaitInitialHydration()
         val current = settingsStore.getCurrent()
         val nowMs = System.currentTimeMillis()
@@ -505,6 +510,8 @@ class CadenceContainer(private val appContext: Context) {
         if (nextActive && !hasLockNowTargets()) {
             return false
         }
+
+        if (haptic) reminderManager.vibrateFocusToggle(activating = nextActive)
 
         currentSettingsSnapshot = current.copy(
             lockNowActive = nextActive,

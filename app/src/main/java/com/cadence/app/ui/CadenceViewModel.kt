@@ -281,7 +281,7 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
             )
             // If Focus is currently active and user changed the duration (and not Strict Mode), apply it cleanly
             if (isStillActive && prev.focusDefaultDurationMin != defaultDurationMin && !prev.strictModeEnabled) {
-                container.toggleLockNow(durationMinutes = defaultDurationMin)
+                container.toggleLockNow(durationMinutes = defaultDurationMin, haptic = false)
             } else {
                 container.disableLockNowIfNoTargets()
                 container.syncFocusNotification(container.settingsStore.getCurrent())

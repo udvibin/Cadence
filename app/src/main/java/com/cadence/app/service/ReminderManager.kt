@@ -393,15 +393,44 @@ class ReminderManager(private val context: Context) {
         vibrate(VibrationEffect.createOneShot(140L, 220))
     }
 
+    fun vibrateFocusToggle(activating: Boolean) {
+        val effect = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsPrimitiveClick() -> {
+                VibrationEffect.startComposition().apply {
+                    if (activating) {
+                        addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.7f)
+                        addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 55)
+                    } else {
+                        addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.65f)
+                    }
+                }.compose()
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                VibrationEffect.createPredefined(
+                    if (activating) VibrationEffect.EFFECT_HEAVY_CLICK else VibrationEffect.EFFECT_CLICK
+                )
+            }
+            else -> VibrationEffect.createOneShot(if (activating) 35L else 18L, if (activating) 220 else 160)
+        }
+        vibrate(effect)
+    }
+
+    private fun getVibrator(): Vibrator? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+
+    private fun supportsPrimitiveClick(): Boolean = runCatching {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            getVibrator()?.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK) == true
+    }.getOrDefault(false)
+
     private fun vibrate(effect: VibrationEffect) {
         runCatching {
-            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                vm?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            }
+            val vibrator = getVibrator()
             if (vibrator?.hasVibrator() == true) {
                 vibrator.vibrate(effect)
             }
