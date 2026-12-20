@@ -786,4 +786,150 @@ class SessionEngineTest {
         assertEquals(33 * 60 + 30, recents?.dailyRemainingSec)
         assertTrue(recents?.isInGrace == true)
     }
+
+    @Test
+    fun emergencyUnlockSuppressesMindfulPauseForEntirePassAndReportsCountdown() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        engine.updateDevicePackages(
+            launchable = setOf(ig),
+            safetyExempt = setOf("com.cadence.app")
+        )
+        engine.hydrate(
+            settings = GlobalSettings(
+                mindfulPauseEnabled = true,
+                mindfulPauseThreshold = 1,
+                mindfulPauseDurationSec = 5,
+                defaultDailyPasses = 2,
+                defaultEmergencyExtensionSec = 180
+            ),
+            rules = listOf(
+                AppRuleEntity(
+                    packageName = ig,
+                    dailyLimitSec = 60,
+                    sessionBlockSec = 60,
+                    cooldownSec = 600,
+                    reminderLeadTimesCsv = ""
+                )
+            ),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = listOf(DailyUsageEntity("2026-12-14", ig, totalForegroundSec = 60, openCount = 25)),
+            runtimeStates = emptyList()
+        )
+
+        // Daily limit already hit -> locked immediately, NO Mindful Pause
+        assertTrue(engine.evaluateLockStatus(ig).isLocked)
+        assertEquals(LockReason.DAILY_LIMIT, engine.evaluateLockStatus(ig).reason)
+
+        // User completes 10s hold for emergency pass -> Mindful Pause MUST be suppressed!
+        assertTrue(engine.grantEmergencyUnlock(ig))
+        engine.onForegroundAppChanged(ig)
+        assertTrue(cb.mindfulPauses.isEmpty())
+        assertTrue(cb.locks.isEmpty())
+        assertEquals(25, engine.getDailyUsage(ig).openCount)
+
+        // Watchdog tick 1s into emergency pass after daily limit MUST NOT re-lock!
+        clock.advanceSec(1)
+        engine.tickActiveSessionIfDue()
+        assertTrue(cb.locks.isEmpty())
+
+        // Banner info exposes live emergency pass remaining seconds
+        val info = engine.getRemainingBannerInfo(ig)
+        assertNotNull(info)
+        assertEquals(179, info?.emergencyRemainingSec)
+
+        // Leave app & return mid-pass -> STILL no Mindful Pause and NO re-lock!
+        clock.advanceSec(59)
+        engine.onForegroundAppChanged("com.android.launcher")
+        clock.advanceSec(10)
+        engine.onForegroundAppChanged(ig)
+        engine.tickActiveSessionIfDue()
+        assertTrue(cb.mindfulPauses.isEmpty())
+        assertTrue(cb.locks.isEmpty())
+
+        // After emergency pass expires -> re-locks cleanly
+        clock.advanceSec(115)
+        engine.tickActiveSessionIfDue()
+        assertTrue(engine.evaluateLockStatus(ig).isLocked)
+        assertEquals(1, cb.locks.size)
+        assertEquals(LockReason.DAILY_LIMIT, cb.locks[0].second.reason)
+    }
+
+    @Test
+    fun briefFlickerUnderThreeSecondsDoesNotRetriggerMindfulPause() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        engine.updateDevicePackages(
+            launchable = setOf(ig),
+            safetyExempt = setOf("com.cadence.app")
+        )
+        engine.hydrate(
+            settings = GlobalSettings(mindfulPauseEnabled = true, mindfulPauseThreshold = 5),
+            rules = listOf(AppRuleEntity(packageName = ig, sessionBlockSec = 300, cooldownSec = 600)),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = listOf(DailyUsageEntity("2026-12-14", ig, totalForegroundSec = 60, openCount = 10)),
+            runtimeStates = emptyList()
+        )
+
+        // First open triggers Mindful Pause
+        engine.onForegroundAppChanged(ig)
+        assertEquals(1, cb.mindfulPauses.size)
+        engine.approveMindfulPause(ig)
+        engine.onForegroundAppChanged(ig)
+        assertEquals(1, cb.mindfulPauses.size)
+
+        // Brief 1s flicker to launcher and right back -> NOT a fresh open, NO second pause!
+        engine.onForegroundAppChanged("com.android.launcher")
+        clock.advanceSec(1)
+        engine.onForegroundAppChanged(ig)
+        assertEquals(1, cb.mindfulPauses.size)
+    }
+
+    @Test
+    fun onActiveAppBackgroundedCommitsTimeAndStartsGraceWindow() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val x = "com.twitter.android"
+        engine.hydrate(
+            settings = GlobalSettings(),
+            rules = listOf(
+                AppRuleEntity(
+                    packageName = x,
+                    dailyLimitSec = 600,
+                    sessionBlockSec = 300,
+                    graceWindowSec = 15,
+                    cooldownSec = 600,
+                    reminderLeadTimesCsv = ""
+                )
+            ),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = emptyList(),
+            runtimeStates = emptyList()
+        )
+
+        engine.onForegroundAppChanged(x)
+        clock.advanceSec(45)
+        engine.onActiveAppBackgrounded(x)
+        assertEquals(45, engine.getDailyUsage(x).totalForegroundSec)
+        assertEquals(null, scheduler.scheduledDelayMs)
+
+        // Return within 15s grace -> resumes same block with 255s left
+        clock.advanceSec(10)
+        engine.onForegroundAppChanged(x)
+        assertEquals(255_000L, scheduler.scheduledDelayMs)
+    }
 }

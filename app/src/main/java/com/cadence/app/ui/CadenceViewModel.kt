@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cadence.app.CadenceApp
+import com.cadence.app.data.DiagnosticStats
 import com.cadence.app.data.db.AppRuleEntity
 import com.cadence.app.data.db.LockProfileEntity
 import com.cadence.app.data.db.LockProfileWithDetails
@@ -227,6 +228,7 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             container.syncMonitorServiceAsync()
+            refreshTodayFast(forceRefresh = true)
             _statusMessage.value = "Saved pacing rule for ${container.installedApps.getAppLabel(rule.packageName)}"
         }
     }
@@ -304,6 +306,32 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             container.settingsStore.setShowTimerBanner(enabled)
         }
+    }
+
+    fun setDiagnosticModeEnabled(enabled: Boolean) {
+        container.diagnosticLogger.setEnabled(enabled)
+        viewModelScope.launch {
+            container.settingsStore.setDiagnosticModeEnabled(enabled)
+        }
+    }
+
+    suspend fun getDiagnosticStats(): DiagnosticStats = withContext(Dispatchers.IO) {
+        container.diagnosticLogger.getStats()
+    }
+
+    suspend fun buildDiagnosticReport(): String = withContext(Dispatchers.IO) {
+        val currentSettings = container.settingsStore.getCurrent()
+        val rulesSummary = rules.value.joinToString("; ") { r ->
+            "${r.packageName}(enabled=${r.isEnabled},daily=${r.dailyLimitSec}s,block=${r.sessionBlockSec}s,cool=${r.cooldownSec}s,grace=${r.graceWindowSec}s)"
+        }.ifBlank { "none" }
+        container.diagnosticLogger.buildExportReport(
+            settings = currentSettings,
+            rulesSummary = rulesSummary
+        )
+    }
+
+    suspend fun clearDiagnosticLogs() = withContext(Dispatchers.IO) {
+        container.diagnosticLogger.clear()
     }
 
     fun ensureMonitorRunning() {

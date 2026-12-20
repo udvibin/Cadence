@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -68,6 +69,7 @@ import com.cadence.app.domain.AppThemeMode
 import com.cadence.app.domain.LockReason
 import com.cadence.app.domain.formatDurationClock
 import com.cadence.app.domain.formatDurationShort
+import com.cadence.app.service.CadenceMonitorService
 import com.cadence.app.ui.components.AppIconView
 import com.cadence.app.ui.components.CadenceCard
 import com.cadence.app.ui.components.CadenceIcons
@@ -143,6 +145,8 @@ class BlockActivity : ComponentActivity() {
                         onGoHome = { goHomeAndFinish() },
                         onContinueToApp = {
                             container.sessionEngine.approveMindfulPause(payload.targetPackage)
+                            container.diagnosticLogger.log("PAUSE_APPROVED") { "pkg=${payload.targetPackage}" }
+                            CadenceMonitorService.current()?.resetLastForegroundPackage()
                             finish()
                         }
                     )
@@ -161,11 +165,19 @@ class BlockActivity : ComponentActivity() {
                         onGoHome = { goHomeAndFinish() },
                         onEmergencyUnlockConfirmed = {
                             if (container.sessionEngine.grantEmergencyUnlock(payload.targetPackage)) {
+                                container.diagnosticLogger.log("EMERGENCY_GRANTED") {
+                                    "pkg=${payload.targetPackage} extSec=$emergencyExtSec"
+                                }
+                                CadenceMonitorService.current()?.resetLastForegroundPackage()
                                 container.reminderManager.vibrateLockConfirmation()
                                 finish()
                             }
                         },
-                        onCountdownFinished = { finish() }
+                        onCountdownFinished = {
+                            container.sessionEngine.approveMindfulPause(payload.targetPackage)
+                            CadenceMonitorService.current()?.resetLastForegroundPackage()
+                            finish()
+                        }
                     )
                 }
             }
@@ -691,16 +703,16 @@ private fun HoldToUnlockControl(
 
     LaunchedEffect(holding) {
         if (holding) {
-            val stepMs = 50L
-            val totalSteps = (holdDurationMs / stepMs).toInt()
-            for (step in 1..totalSteps) {
-                if (!holding) break
-                delay(stepMs)
-                progress = step.toFloat() / totalSteps.toFloat()
-            }
-            if (holding && progress >= 0.99f) {
-                holding = false
-                onCompleted()
+            val startElapsed = SystemClock.elapsedRealtime()
+            while (holding) {
+                val elapsed = SystemClock.elapsedRealtime() - startElapsed
+                progress = (elapsed.toFloat() / holdDurationMs.toFloat()).coerceIn(0f, 1f)
+                if (elapsed >= holdDurationMs) {
+                    holding = false
+                    onCompleted()
+                    break
+                }
+                delay(32L)
             }
         } else {
             progress = 0f

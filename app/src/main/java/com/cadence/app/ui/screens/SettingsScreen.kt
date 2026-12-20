@@ -1,6 +1,7 @@
 package com.cadence.app.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,6 +42,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.cadence.app.data.DiagnosticStats
 import com.cadence.app.domain.AppThemeMode
 import com.cadence.app.domain.ScheduleEvaluator
 import com.cadence.app.domain.formatDurationShort
@@ -106,7 +109,15 @@ fun SettingsScreen(
     var showEmergencyDialog by remember { mutableStateOf(false) }
     var showExcludedPicker by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
+    var diagStats by remember { mutableStateOf(DiagnosticStats()) }
     var activeDefaultPicker by remember { mutableStateOf<DefaultPickerKind?>(null) }
+
+    LaunchedEffect(showDiagnosticsDialog, settings.diagnosticModeEnabled) {
+        if (showDiagnosticsDialog || settings.diagnosticModeEnabled) {
+            diagStats = viewModel.getDiagnosticStats()
+        }
+    }
 
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -137,6 +148,21 @@ fun SettingsScreen(
                 }.getOrNull()
                 if (!json.isNullOrBlank()) {
                     viewModel.importBackupJson(json)
+                }
+            }
+        }
+    }
+
+    val exportDiagLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val report = viewModel.buildDiagnosticReport()
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(report.toByteArray(Charsets.UTF_8))
+                    }
                 }
             }
         }
@@ -233,6 +259,20 @@ fun SettingsScreen(
                                     onAction = {
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    }
+                                )
+                                HorizontalDivider(color = borderCol.copy(alpha = 0.45f))
+                                PermissionStatusRow(
+                                    title = "Unrestricted battery",
+                                    subtitle = "Prevents OEM battery killers from pausing timers",
+                                    granted = health.batteryUnrestricted,
+                                    icon = CadenceIcons.QueryStats,
+                                    accentColor = CadenceColors.Indigo,
+                                    actionLabel = "Open",
+                                    onAction = {
+                                        runCatching {
+                                            context.startActivity(PermissionChecker.batteryOptimizationSettingsIntent())
                                         }
                                     }
                                 )
@@ -427,6 +467,24 @@ fun SettingsScreen(
                             title = "Backup & restore",
                             valueText = "JSON",
                             onClick = { showBackupDialog = true }
+                        )
+                        HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+
+                        // Row 7: 7-day local Diagnostics
+                        SettingValueRow(
+                            title = "Diagnostics",
+                            subtitle = if (settings.diagnosticModeEnabled) {
+                                "Recording (${diagStats.eventCount} event${if (diagStats.eventCount == 1) "" else "s"})"
+                            } else {
+                                "Off — 7-day local debug log"
+                            },
+                            valueText = if (settings.diagnosticModeEnabled) "On" else "Off",
+                            valueColor = if (settings.diagnosticModeEnabled) {
+                                CadenceColors.Mint
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            onClick = { showDiagnosticsDialog = true }
                         )
                     }
                 }
@@ -693,6 +751,105 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showBackupDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    // 7-day Diagnostic Mode Dialog
+    if (showDiagnosticsDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiagnosticsDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            title = { Text("Diagnostics") },
+            text = {
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "7-day Diagnostic mode",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "100% local · auto-prunes >7 days · max 3 MB",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = settings.diagnosticModeEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.setDiagnosticModeEnabled(enabled)
+                                scope.launch { diagStats = viewModel.getDiagnosticStats() }
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = buildString {
+                            append("Events recorded: ${diagStats.eventCount}\n")
+                            append("Size: ${"%.1f".format(diagStats.fileSizeBytes / 1024.0)} KB\n")
+                            append("Poll stalls (>2s): ${diagStats.pollStalls}\n")
+                            append("Unlock races: ${diagStats.unlockRaces}\n")
+                            append("Usage drifts (>15s): ${diagStats.usageDrifts}\n")
+                            append("Service starts: ${diagStats.serviceRestarts}\n")
+                            append("Crashes: ${diagStats.crashes}")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+                    SettingValueRow(
+                        title = "Export report",
+                        valueText = ".txt",
+                        onClick = {
+                            val today = java.time.LocalDate.now().toString()
+                            exportDiagLauncher.launch("cadence-diagnostics-$today.txt")
+                        }
+                    )
+                    HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+                    SettingValueRow(
+                        title = "Share report",
+                        valueText = "Send",
+                        onClick = {
+                            scope.launch {
+                                val report = viewModel.buildDiagnosticReport()
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "Cadence Diagnostics")
+                                    putExtra(Intent.EXTRA_TEXT, report)
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share Cadence diagnostics"))
+                                }
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = borderCol.copy(alpha = 0.55f))
+                    SettingValueRow(
+                        title = "Clear logs",
+                        valueText = "Reset",
+                        valueColor = CadenceColors.Coral,
+                        onClick = {
+                            scope.launch {
+                                viewModel.clearDiagnosticLogs()
+                                diagStats = viewModel.getDiagnosticStats()
+                            }
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDiagnosticsDialog = false }) { Text("Done") }
             }
         )
     }

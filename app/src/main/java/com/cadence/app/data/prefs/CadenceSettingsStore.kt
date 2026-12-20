@@ -52,6 +52,7 @@ class CadenceSettingsStore(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val SHOW_TIMER_BANNER = booleanPreferencesKey("show_timer_banner")
+        val DIAGNOSTIC_MODE_ENABLED = booleanPreferencesKey("diagnostic_mode_enabled")
     }
 
     val settingsFlow: Flow<GlobalSettings> = context.cadenceDataStore.data.map { prefs ->
@@ -90,7 +91,8 @@ class CadenceSettingsStore(private val context: Context) {
                 .filter { it.isNotEmpty() },
             themeMode = AppThemeMode.fromName(prefs[Keys.THEME_MODE]),
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
-            showTimerBanner = prefs[Keys.SHOW_TIMER_BANNER] ?: true
+            showTimerBanner = prefs[Keys.SHOW_TIMER_BANNER] ?: true,
+            diagnosticModeEnabled = prefs[Keys.DIAGNOSTIC_MODE_ENABLED] ?: false
         )
     }
 
@@ -193,6 +195,10 @@ class CadenceSettingsStore(private val context: Context) {
         context.cadenceDataStore.edit { it[Keys.SHOW_TIMER_BANNER] = enabled }
     }
 
+    suspend fun setDiagnosticModeEnabled(enabled: Boolean) {
+        context.cadenceDataStore.edit { it[Keys.DIAGNOSTIC_MODE_ENABLED] = enabled }
+    }
+
     suspend fun applyImportedSettings(settings: GlobalSettings) {
         context.cadenceDataStore.edit { prefs ->
             prefs[Keys.LOCK_NOW_ALLOWLIST_MODE] = settings.lockNowAllowlistMode
@@ -217,6 +223,7 @@ class CadenceSettingsStore(private val context: Context) {
             prefs[Keys.WEEKLY_SUMMARY_MIN] = settings.weeklySummaryMinute
             prefs[Keys.EXCLUDED_SCREEN_TIME_PKGS] = settings.excludedScreenTimePackages
             prefs[Keys.SHOW_TIMER_BANNER] = settings.showTimerBanner
+            prefs[Keys.DIAGNOSTIC_MODE_ENABLED] = settings.diagnosticModeEnabled
         }
     }
 }

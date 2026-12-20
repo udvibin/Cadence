@@ -211,33 +211,41 @@ class ReminderManager(private val context: Context) {
     fun buildActiveTimerNotification(
         appLabel: String,
         blockRemainingSec: Int?,
-        dailyRemainingSec: Int?
+        dailyRemainingSec: Int?,
+        emergencyRemainingSec: Int? = null
     ): Notification? {
         if (!PermissionChecker.hasNotificationPermission(context)) return null
         ensureChannels()
-        val primarySec = when {
-            blockRemainingSec != null && dailyRemainingSec != null -> minOf(blockRemainingSec, dailyRemainingSec)
-            blockRemainingSec != null -> blockRemainingSec
-            dailyRemainingSec != null -> dailyRemainingSec
-            else -> return null
-        }.coerceAtLeast(1)
 
-        val showingBlockAsPrimary = blockRemainingSec != null &&
-            (dailyRemainingSec == null || blockRemainingSec <= dailyRemainingSec)
-        val suffix = if (showingBlockAsPrimary) "left in block" else "left today"
-        val subtitle = buildString {
-            append(appLabel)
-            if (showingBlockAsPrimary && dailyRemainingSec != null) {
-                append(" · ")
-                append(formatDurationShort(dailyRemainingSec))
-                append(" left today")
-            } else if (!showingBlockAsPrimary && blockRemainingSec != null) {
-                append(" · ")
-                append(formatDurationShort(blockRemainingSec))
-                append(" left in block")
-            } else {
-                append(" · Cadence timer active")
+        val primarySec: Int
+        val suffix: String
+        val subtitle: String
+        val titleText: String
+
+        when {
+            emergencyRemainingSec != null -> {
+                primarySec = emergencyRemainingSec.coerceAtLeast(1)
+                suffix = "left · Emergency pass"
+                subtitle = "$appLabel · Emergency override active"
+                titleText = "$appLabel · ${formatDurationShort(primarySec)} $suffix"
             }
+            dailyRemainingSec != null -> {
+                primarySec = dailyRemainingSec.coerceAtLeast(1)
+                suffix = "left today"
+                subtitle = if (blockRemainingSec != null && blockRemainingSec < dailyRemainingSec) {
+                    "$appLabel · ${formatDurationShort(blockRemainingSec)} left in block"
+                } else {
+                    "$appLabel · Cadence timer active"
+                }
+                titleText = "$appLabel · ${formatDurationShort(primarySec)} left today"
+            }
+            blockRemainingSec != null -> {
+                primarySec = blockRemainingSec.coerceAtLeast(1)
+                suffix = "left in block"
+                subtitle = "$appLabel · Cadence timer active"
+                titleText = "$appLabel · ${formatDurationShort(primarySec)} left in block"
+            }
+            else -> return null
         }
 
         val elapsedNow = SystemClock.elapsedRealtime()
@@ -259,7 +267,7 @@ class ReminderManager(private val context: Context) {
 
         return NotificationCompat.Builder(context, CHANNEL_FOCUS_SESSION)
             .setSmallIcon(R.drawable.ic_cadence_timer)
-            .setContentTitle("$appLabel · ${formatDurationShort(primarySec)} $suffix")
+            .setContentTitle(titleText)
             .setContentText(subtitle)
             .setStyle(NotificationCompat.DecoratedCustomViewStyle())
             .setCustomContentView(customRv)
@@ -267,6 +275,7 @@ class ReminderManager(private val context: Context) {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
+            .setTimeoutAfter((primarySec + 1L) * 1000L)
             .setColor(0xFF3B38C9.toInt())
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

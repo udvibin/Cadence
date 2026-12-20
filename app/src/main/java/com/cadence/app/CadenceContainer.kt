@@ -7,6 +7,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import com.cadence.app.data.BackupManager
+import com.cadence.app.data.DiagnosticLogger
 import com.cadence.app.data.InstalledAppsRepository
 import com.cadence.app.data.ScreenTimeRepository
 import com.cadence.app.data.db.AppRuntimeStateEntity
@@ -52,6 +53,7 @@ class CadenceContainer(private val appContext: Context) {
     val screenTime = ScreenTimeRepository(appContext, installedApps)
     val reminderManager = ReminderManager(appContext)
     val alarmScheduler = AlarmScheduler(appContext)
+    val diagnosticLogger = DiagnosticLogger(appContext)
     val backupManager: BackupManager by lazy { BackupManager(database, settingsStore) }
 
     private val _engineRevision = MutableStateFlow(0L)
@@ -102,6 +104,9 @@ class CadenceContainer(private val appContext: Context) {
         scheduler = handlerScheduler,
         callback = object : EngineCallback {
             override fun onEnforceLock(packageName: String, status: AppLockStatus) {
+                diagnosticLogger.log("LOCK_ENFORCED") {
+                    "pkg=$packageName reason=${status.reason} unlockAt=${status.unlockAtEpochMs}"
+                }
                 reminderManager.clearReminder(packageName)
                 reminderManager.vibrateLockConfirmation()
                 val monitor = CadenceMonitorService.current()
@@ -132,6 +137,9 @@ class CadenceContainer(private val appContext: Context) {
                 openCountToday: Int,
                 pauseDurationSec: Int
             ) {
+                diagnosticLogger.log("MINDFUL_PAUSE") {
+                    "pkg=$packageName opens=$openCountToday durSec=$pauseDurationSec"
+                }
                 reminderManager.vibrateGentlePulse()
                 CadenceMonitorService.current()?.launchMindfulPauseScreen(
                     targetPackage = packageName,
@@ -199,6 +207,8 @@ class CadenceContainer(private val appContext: Context) {
 
             val settings = settingsDeferred.await()
             currentSettingsSnapshot = settings
+            diagnosticLogger.setEnabled(settings.diagnosticModeEnabled)
+            diagnosticLogger.installCrashHandler()
             val dateKey = screenTime.currentDateKey(dailyResetMinute = settings.dailyResetMinute)
             val usage = database.dailyUsageDao().getForDate(dateKey)
 
@@ -278,6 +288,7 @@ class CadenceContainer(private val appContext: Context) {
                 // Skip redundant engine/widget churn if toggleLockNow/stopFocusMode already applied & synced
                 if (s == currentSettingsSnapshot) return@collect
                 currentSettingsSnapshot = s
+                diagnosticLogger.setEnabled(s.diagnosticModeEnabled)
                 sessionEngine.updateSettings(s)
                 alarmScheduler.scheduleLockNowExpiry(if (s.lockNowActive) s.lockNowUntilEpochMs else null)
                 syncFocusNotification(s)
@@ -592,6 +603,17 @@ class CadenceContainer(private val appContext: Context) {
             awaitInitialHydration()
             syncMonitorService(currentSettingsSnapshot)
         }
+    }
+
+    suspend fun refreshDevicePackages(): Set<String> {
+        val launchable = installedApps.getLaunchableApps(forceRefresh = true)
+            .map { it.packageName }
+            .toSet()
+        sessionEngine.updateDevicePackages(
+            launchable = launchable,
+            safetyExempt = buildSafetyExemptPackages()
+        )
+        return launchable
     }
 
     suspend fun syncMonitorService(settings: GlobalSettings = currentSettingsSnapshot) {

@@ -62,6 +62,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cadence.app.ui.theme.CadenceColors
@@ -76,9 +77,51 @@ enum class HapticPickerMode {
 }
 
 /**
- * Tactile scroll-wheel column (Google Clock / Digital Wellbeing style)
- * that snaps cleanly to each item with CLOCK_TICK haptics, AND opens an
- * inline numeric keypad when you tap the centered number to type directly.
+ * Pure-Kotlin circular indexing helper for infinite looping scroll wheels.
+ */
+object HapticWheelMath {
+    private const val LOOP_CYCLES = 2000
+
+    fun virtualCount(size: Int): Int =
+        if (size >= 3) size * LOOP_CYCLES else size.coerceAtLeast(0)
+
+    /**
+     * Returns the `firstVisibleItemIndex` (top row of the 3-row viewport) so that
+     * `top + 1` (the center row) displays [initialActualIndex] with zero scroll offset.
+     */
+    fun initialTopVirtualIndex(size: Int, initialActualIndex: Int): Int {
+        if (size <= 0) return 0
+        val safeActual = initialActualIndex.coerceIn(0, size - 1)
+        if (size < 3) return safeActual
+        val total = virtualCount(size)
+        val half = total / 2
+        val midBase = half - (half % size)
+        return midBase + safeActual - 1
+    }
+
+    fun actualIndexFromVirtual(virtualIndex: Int, size: Int): Int {
+        if (size <= 0) return 0
+        return Math.floorMod(virtualIndex, size)
+    }
+
+    /**
+     * Shortest signed circular distance from [fromActual] to [toActual] in `[-size/2, +size/2]`.
+     */
+    fun shortestDelta(fromActual: Int, toActual: Int, size: Int): Int {
+        if (size <= 1) return 0
+        val from = Math.floorMod(fromActual, size)
+        val to = Math.floorMod(toActual, size)
+        val forward = Math.floorMod(to - from, size)
+        val backward = forward - size
+        return if (forward <= -backward) forward else backward
+    }
+}
+
+/**
+ * Tactile infinite-looping scroll-wheel column (Google Clock / Digital Wellbeing style)
+ * that wraps smoothly (`59` -> `00`, `00` -> `59`), snaps cleanly to each item with
+ * crisp linear-motor haptics, AND opens an inline numeric keypad when you tap the
+ * centered number to type directly.
  */
 @Composable
 fun HapticWheelColumn(
@@ -88,8 +131,15 @@ fun HapticWheelColumn(
     onValueSelected: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val safeInitial = initialIndex.coerceIn(0, (values.size - 1).coerceAtLeast(0))
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = safeInitial)
+    val size = values.size
+    val loopEnabled = size >= 3
+    val safeInitial = initialIndex.coerceIn(0, (size - 1).coerceAtLeast(0))
+    val virtualTotal = remember(size) { HapticWheelMath.virtualCount(size) }
+    val startTopIndex = remember(size, safeInitial) {
+        if (loopEnabled) HapticWheelMath.initialTopVirtualIndex(size, safeInitial) else safeInitial
+    }
+
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = startTopIndex)
     val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
     val view = LocalView.current
     val context = LocalContext.current
@@ -100,12 +150,25 @@ fun HapticWheelColumn(
     val itemHeight = 48.dp
     val halfItemPx = with(LocalDensity.current) { (itemHeight / 2).roundToPx() }
 
-    val centeredIndex by remember(halfItemPx, values.size) {
+    val centeredVirtualIndex by remember(halfItemPx, size, loopEnabled) {
         derivedStateOf {
             val offset = listState.firstVisibleItemScrollOffset
             val base = listState.firstVisibleItemIndex
-            val candidate = if (offset > halfItemPx) base + 1 else base
-            candidate.coerceIn(0, (values.size - 1).coerceAtLeast(0))
+            val top = if (offset > halfItemPx) base + 1 else base
+            if (loopEnabled) {
+                (top + 1).coerceIn(0, (virtualTotal - 1).coerceAtLeast(0))
+            } else {
+                top.coerceIn(0, (size - 1).coerceAtLeast(0))
+            }
+        }
+    }
+    val centeredActualIndex by remember(size, loopEnabled) {
+        derivedStateOf {
+            if (loopEnabled) {
+                HapticWheelMath.actualIndexFromVirtual(centeredVirtualIndex, size)
+            } else {
+                centeredVirtualIndex.coerceIn(0, (size - 1).coerceAtLeast(0))
+            }
         }
     }
 
@@ -113,11 +176,11 @@ fun HapticWheelColumn(
     var isEditing by remember { mutableStateOf(false) }
     var textValue by remember { mutableStateOf(TextFieldValue("")) }
 
-    LaunchedEffect(centeredIndex, isEditing) {
-        if (!isEditing && centeredIndex != lastReportedIndex && values.isNotEmpty()) {
-            lastReportedIndex = centeredIndex
+    LaunchedEffect(centeredActualIndex, isEditing) {
+        if (!isEditing && centeredActualIndex != lastReportedIndex && values.isNotEmpty()) {
+            lastReportedIndex = centeredActualIndex
             wheelTick(view)
-            onValueSelected(values[centeredIndex])
+            onValueSelected(values[centeredActualIndex])
         }
     }
 
@@ -142,10 +205,18 @@ fun HapticWheelColumn(
     fun commitTypingAndExit(hideKeyboard: Boolean) {
         val parsed = textValue.text.toIntOrNull()
         if (parsed != null && values.isNotEmpty()) {
-            val idx = resolveNearestIndex(parsed)
-            lastReportedIndex = idx
-            onValueSelected(values[idx])
-            scope.launch { listState.scrollToItem(idx) }
+            val targetActual = resolveNearestIndex(parsed)
+            lastReportedIndex = targetActual
+            onValueSelected(values[targetActual])
+            scope.launch {
+                if (loopEnabled) {
+                    val delta = HapticWheelMath.shortestDelta(centeredActualIndex, targetActual, size)
+                    val targetVirtual = (centeredVirtualIndex + delta).coerceIn(1, virtualTotal - 2)
+                    listState.scrollToItem(targetVirtual - 1)
+                } else {
+                    listState.scrollToItem(targetActual)
+                }
+            }
         }
         isEditing = false
         if (hideKeyboard) {
@@ -246,47 +317,83 @@ fun HapticWheelColumn(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                item { Spacer(modifier = Modifier.height(itemHeight)) }
-                itemsIndexed(values) { index, value ->
-                    val isSelected = index == centeredIndex
-                    Box(
-                        modifier = Modifier
-                            .height(itemHeight)
-                            .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
+                if (loopEnabled) {
+                    items(count = virtualTotal) { virtualIndex ->
+                        val actualIdx = HapticWheelMath.actualIndexFromVirtual(virtualIndex, size)
+                        val value = values[actualIdx]
+                        val isSelected = virtualIndex == centeredVirtualIndex
+                        WheelItemRow(
+                            label = formatLabel(value),
+                            isSelected = isSelected,
+                            itemHeight = itemHeight,
+                            onClick = {
                                 if (isSelected) {
                                     val raw = value.toString()
-                                    textValue = TextFieldValue(
-                                        text = raw,
-                                        selection = TextRange(0, raw.length)
-                                    )
+                                    textValue = TextFieldValue(raw, TextRange(0, raw.length))
+                                    isEditing = true
+                                } else {
+                                    val targetTop = (virtualIndex - 1).coerceIn(0, virtualTotal - 1)
+                                    scope.launch { listState.animateScrollToItem(targetTop) }
+                                }
+                            }
+                        )
+                    }
+                } else {
+                    item { Spacer(modifier = Modifier.height(itemHeight)) }
+                    itemsIndexed(values) { index, value ->
+                        val isSelected = index == centeredActualIndex
+                        WheelItemRow(
+                            label = formatLabel(value),
+                            isSelected = isSelected,
+                            itemHeight = itemHeight,
+                            onClick = {
+                                if (isSelected) {
+                                    val raw = value.toString()
+                                    textValue = TextFieldValue(raw, TextRange(0, raw.length))
                                     isEditing = true
                                 } else {
                                     scope.launch { listState.animateScrollToItem(index) }
                                 }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = formatLabel(value),
-                            style = (if (isSelected) {
-                                MaterialTheme.typography.headlineMedium.copy(fontSize = 28.sp)
-                            } else {
-                                MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp)
-                            }).merge(TabularNumStyle),
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.alpha(if (isSelected) 1f else 0.30f)
+                            }
                         )
                     }
+                    item { Spacer(modifier = Modifier.height(itemHeight)) }
                 }
-                item { Spacer(modifier = Modifier.height(itemHeight)) }
             }
         }
+    }
+}
+
+@Composable
+private fun WheelItemRow(
+    label: String,
+    isSelected: Boolean,
+    itemHeight: Dp,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .height(itemHeight)
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = (if (isSelected) {
+                MaterialTheme.typography.headlineMedium.copy(fontSize = 28.sp)
+            } else {
+                MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp)
+            }).merge(TabularNumStyle),
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.alpha(if (isSelected) 1f else 0.30f)
+        )
     }
 }
 

@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
@@ -18,18 +19,18 @@ import com.cadence.app.domain.RemainingBannerInfo
 import com.cadence.app.domain.formatDurationShort
 
 /**
- * Lightweight, zero-Compose floating bottom pill modeled after Digital Wellbeing's
- * minimized-card remaining-time banner.
+ * Lightweight, zero-Compose floating pill modeled after Digital Wellbeing's
+ * minimized-card remaining-time indicator.
  *
- * Two clean visual states:
- * - Recents / minimized (`prominent = true`): crisp Cadence Indigo pill positioned cleanly
- *   above One UI's "Close all" button showing exact block + daily time remaining every time
- *   you minimize a timed app.
- * - In-app entry (`prominent = false`): subtle dark glass pill above the gesture bar for 4.5s.
+ * Hierarchy:
+ * - Emergency override active -> `"Xm left · Emergency pass"`
+ * - Daily limit set (primary!) -> `"Xm left today"` (with optional block subline)
+ * - Block only -> `"Xm left in block"`
  *
- * Strict privacy & banking-safety invariants:
- * - ONLY attached for user-timed apps (or when minimizing a timed app into Recents/Home).
- * - NEVER shown on untimed apps, banking/UPI apps, or lockscreen; removed immediately on switch.
+ * Placement:
+ * - Recents / minimized (`prominent = true`): docks on the bottom edge of the minimized
+ *   task card (~27.5% up from the bottom of the screen), never floating down near "Close all".
+ * - In-app entry (`prominent = false`): subtle dark-glass pill above the gesture bar for 3.5s.
  */
 class TimerBannerOverlay(private val context: Context) {
 
@@ -45,16 +46,19 @@ class TimerBannerOverlay(private val context: Context) {
     private var activeLabel: String = ""
     private var shownAtElapsedMs: Long = 0L
     private var liveCountdown: Boolean = false
+    private var currentProminent: Boolean = false
 
     private val dismissRunnable = Runnable { hideInternal() }
     private val tickRunnable = object : Runnable {
         override fun run() {
             val info = activeInfo ?: return
             if (!liveCountdown) return
-            val elapsedSec = ((android.os.SystemClock.elapsedRealtime() - shownAtElapsedMs) / 1000L).toInt()
+            val elapsedSec = ((SystemClock.elapsedRealtime() - shownAtElapsedMs) / 1000L).toInt()
             val remBlock = info.blockRemainingSec?.let { (it - elapsedSec).coerceAtLeast(0) }
             val remDaily = info.dailyRemainingSec?.let { (it - elapsedSec).coerceAtLeast(0) }
-            bindText(activeLabel, remBlock, remDaily)
+            val remEmergency = info.emergencyRemainingSec?.let { (it - elapsedSec).coerceAtLeast(0) }
+            bindText(activeLabel, remBlock, remDaily, remEmergency)
+            updateDotColor(remDaily, remEmergency, currentProminent)
             if (rootView != null) {
                 mainHandler.postDelayed(this, 1_000L)
             }
@@ -66,11 +70,19 @@ class TimerBannerOverlay(private val context: Context) {
         info: RemainingBannerInfo,
         liveTick: Boolean,
         prominent: Boolean = false,
-        durationMs: Long = if (prominent) 8_000L else 4_500L
+        durationMs: Long = if (prominent) 6_500L else 3_500L
     ) {
         if (!Settings.canDrawOverlays(context)) return
         mainHandler.post {
             showInternal(appLabel, info, liveTick, prominent, durationMs)
+        }
+    }
+
+    fun shortenTimeout(remainingMs: Long) {
+        mainHandler.post {
+            if (rootView == null) return@post
+            mainHandler.removeCallbacks(dismissRunnable)
+            mainHandler.postDelayed(dismissRunnable, remainingMs.coerceAtLeast(500L))
         }
     }
 
@@ -91,18 +103,27 @@ class TimerBannerOverlay(private val context: Context) {
 
         activeInfo = info
         activeLabel = appLabel
-        shownAtElapsedMs = android.os.SystemClock.elapsedRealtime()
+        shownAtElapsedMs = SystemClock.elapsedRealtime()
         liveCountdown = liveTick
+        currentProminent = prominent
 
-        val dp = context.resources.displayMetrics.density
-        val targetY = if (prominent) (148 * dp).toInt() else (76 * dp).toInt()
+        val dm = context.resources.displayMetrics
+        val dp = dm.density
+        // Dock prominent Recents pill onto the bottom edge of the minimized task card.
+        val targetY = if (prominent) {
+            (dm.heightPixels * RECENTS_CARD_BOTTOM_FRACTION).toInt()
+        } else {
+            (72 * dp).toInt()
+        }
 
         if (rootView == null) {
+            val padH = ((if (prominent) 18 else 16) * dp).toInt()
+            val padV = ((if (prominent) 10 else 9) * dp).toInt()
             val pill = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding((18 * dp).toInt(), (11 * dp).toInt(), (18 * dp).toInt(), (11 * dp).toInt())
-                elevation = 10 * dp
+                setPadding(padH, padV, padH, padV)
+                elevation = 12 * dp
                 setOnClickListener { hideInternal() }
             }
 
@@ -119,7 +140,7 @@ class TimerBannerOverlay(private val context: Context) {
 
             val primary = TextView(context).apply {
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (prominent) 14f else 13.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 fontFeatureSettings = "tnum"
                 maxLines = 1
@@ -150,7 +171,7 @@ class TimerBannerOverlay(private val context: Context) {
                 y = targetY
             }
 
-            applyStyle(pill, dot, secondary, prominent, dp)
+            applyStyle(pill, dot, secondary, prominent, info.dailyRemainingSec, info.emergencyRemainingSec, dp)
             pill.alpha = 0f
             val added = runCatching {
                 wm.addView(pill, params)
@@ -163,12 +184,12 @@ class TimerBannerOverlay(private val context: Context) {
             primaryText = primary
             secondaryText = secondary
             layoutParams = params
-            pill.animate().alpha(1f).setDuration(160L).start()
+            pill.animate().alpha(1f).setDuration(150L).start()
         } else {
             val pill = rootView!!
             val dot = dotView!!
             val secondary = secondaryText!!
-            applyStyle(pill, dot, secondary, prominent, dp)
+            applyStyle(pill, dot, secondary, prominent, info.dailyRemainingSec, info.emergencyRemainingSec, dp)
             layoutParams?.let { params ->
                 if (params.y != targetY) {
                     params.y = targetY
@@ -177,7 +198,7 @@ class TimerBannerOverlay(private val context: Context) {
             }
         }
 
-        bindText(appLabel, info.blockRemainingSec, info.dailyRemainingSec)
+        bindText(appLabel, info.blockRemainingSec, info.dailyRemainingSec, info.emergencyRemainingSec)
         if (liveTick) {
             mainHandler.postDelayed(tickRunnable, 1_000L)
         }
@@ -189,15 +210,16 @@ class TimerBannerOverlay(private val context: Context) {
         dot: View,
         secondary: TextView,
         prominent: Boolean,
+        dailyRemSec: Int?,
+        emergencyRemSec: Int?,
         dp: Float
     ) {
         pill.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = 26 * dp
+            cornerRadius = 24 * dp
             if (prominent) {
-                // Crisp Cadence Indigo banner matching One UI Recents pill readability
-                setColor(0xF53B38C9.toInt())
-                setStroke((1 * dp).toInt().coerceAtLeast(1), 0x55FFFFFF)
+                setColor(0xFA151828.toInt())
+                setStroke((1 * dp).toInt().coerceAtLeast(1), 0x77818CF8)
             } else {
                 setColor(0xEB151826.toInt())
                 setStroke((1 * dp).toInt().coerceAtLeast(1), 0x44818CF8)
@@ -205,27 +227,49 @@ class TimerBannerOverlay(private val context: Context) {
         }
         dot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(if (prominent) 0xFFFFFFFF.toInt() else 0xFF818CF8.toInt())
+            setColor(pickDotColor(dailyRemSec, emergencyRemSec, prominent))
         }
-        secondary.setTextColor(if (prominent) 0xE0E8EAFF.toInt() else 0xC2D7DCFF.toInt())
+        secondary.setTextColor(if (prominent) 0xD4DCE2FF.toInt() else 0xC2D7DCFF.toInt())
     }
 
-    private fun bindText(appLabel: String, blockRemSec: Int?, dailyRemSec: Int?) {
+    private fun updateDotColor(dailyRemSec: Int?, emergencyRemSec: Int?, prominent: Boolean) {
+        val bg = dotView?.background as? GradientDrawable ?: return
+        bg.setColor(pickDotColor(dailyRemSec, emergencyRemSec, prominent))
+    }
+
+    private fun pickDotColor(dailyRemSec: Int?, emergencyRemSec: Int?, prominent: Boolean): Int =
+        when {
+            emergencyRemSec != null -> 0xFF38BDF8.toInt() // Cyan for active emergency pass
+            dailyRemSec != null && dailyRemSec <= 5 * 60 -> 0xFFF59E0B.toInt() // Amber warning <5m left today
+            prominent -> 0xFF818CF8.toInt() // Cadence Indigo
+            else -> 0xFF34D399.toInt() // Calm Mint in-app
+        }
+
+    private fun bindText(
+        appLabel: String,
+        blockRemSec: Int?,
+        dailyRemSec: Int?,
+        emergencyRemSec: Int?
+    ) {
         val primary = primaryText ?: return
         val secondary = secondaryText ?: return
         when {
-            blockRemSec != null && dailyRemSec != null -> {
-                primary.text = "${formatDurationShort(blockRemSec)} left in block · ${formatDurationShort(dailyRemSec)} left today"
-                secondary.text = appLabel
-                secondary.visibility = View.VISIBLE
-            }
-            blockRemSec != null -> {
-                primary.text = "${formatDurationShort(blockRemSec)} left in current block"
+            emergencyRemSec != null -> {
+                primary.text = "${formatDurationShort(emergencyRemSec)} left · Emergency pass"
                 secondary.text = appLabel
                 secondary.visibility = View.VISIBLE
             }
             dailyRemSec != null -> {
                 primary.text = "${formatDurationShort(dailyRemSec)} left today"
+                secondary.text = if (blockRemSec != null && blockRemSec < dailyRemSec) {
+                    "$appLabel · ${formatDurationShort(blockRemSec)} in block"
+                } else {
+                    appLabel
+                }
+                secondary.visibility = View.VISIBLE
+            }
+            blockRemSec != null -> {
+                primary.text = "${formatDurationShort(blockRemSec)} left in block"
                 secondary.text = appLabel
                 secondary.visibility = View.VISIBLE
             }
@@ -244,5 +288,10 @@ class TimerBannerOverlay(private val context: Context) {
         secondaryText = null
         layoutParams = null
         runCatching { windowManager?.removeViewImmediate(view) }
+    }
+
+    companion object {
+        // Fraction of screen height from bottom edge where minimized Recents task card sits.
+        internal const val RECENTS_CARD_BOTTOM_FRACTION = 0.215f
     }
 }

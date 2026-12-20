@@ -159,6 +159,24 @@ class SessionEngine(
     }
 
     @Synchronized
+    fun isMindfulPausePendingFor(packageName: String): Boolean {
+        return pausePendingPackage == packageName &&
+            (clock.elapsedRealtimeMs() - pausePendingAtElapsedMs) < 12_000L
+    }
+
+    @Synchronized
+    fun onActiveAppBackgrounded(packageName: String) {
+        val nowElapsed = clock.elapsedRealtimeMs()
+        lastVisitEndElapsedByPkg[packageName] = nowElapsed
+        if (activePackage == packageName) {
+            stopActiveSessionLocked(commitElapsed = true, recordGraceStart = true)
+        }
+        if (lastObservedPackage == packageName) {
+            lastObservedPackage = null
+        }
+    }
+
+    @Synchronized
     fun seedDailyUsageFromSystem(
         statsByPkg: Map<String, Int>,
         opensByPkg: Map<String, Int> = emptyMap()
@@ -285,7 +303,10 @@ class SessionEngine(
         val blockElapsed = activeBlockBaseSec + delta
         val dailyUsed = activeDailyBaseSec + delta
 
-        val emergencyExpired = (runtime?.emergencyUnlockUntilEpochMs ?: 0L) in 1L..nowEpoch
+        val emergencyUntil = runtime?.emergencyUnlockUntilEpochMs ?: 0L
+        if (isEmergencyUnlockedLocked(pkg, nowEpoch)) return
+
+        val emergencyExpired = emergencyUntil in 1L..nowEpoch
         val dailyHit = rule?.dailyLimitSec != null && dailyUsed >= rule.dailyLimitSec
         val blockHit = rule?.sessionBlockSec != null && blockElapsed >= rule.sessionBlockSec
         val scheduleHit = evaluateLockStatusLocked(pkg).isLocked
@@ -309,6 +330,26 @@ class SessionEngine(
         val nowEpoch = clock.epochMs()
         val usage = usageByPkg[packageName] ?: DailyUsageEntity(currentDateKey, packageName)
         val runtime = runtimeByPkg[packageName]
+
+        // Active emergency override -> report emergency pass countdown as primary
+        if (isEmergencyUnlockedLocked(packageName, nowEpoch)) {
+            val emergRem = ((runtime!!.emergencyUnlockUntilEpochMs - nowEpoch) / 1000L).toInt().coerceAtLeast(1)
+            val dailyRem = rule.dailyLimitSec?.let { limit ->
+                val used = if (activePackage == packageName) {
+                    activeDailyBaseSec + currentActiveElapsedSecLocked()
+                } else {
+                    usage.totalForegroundSec
+                }
+                (limit - used).coerceAtLeast(0)
+            }
+            return RemainingBannerInfo(
+                packageName = packageName,
+                blockRemainingSec = null,
+                dailyRemainingSec = dailyRem,
+                isInGrace = false,
+                emergencyRemainingSec = emergRem
+            )
+        }
 
         return if (activePackage == packageName) {
             val delta = currentActiveElapsedSecLocked()
@@ -452,23 +493,27 @@ class SessionEngine(
         val isTrackableUserApp = packageName !in safetyExemptPackages &&
             (launchableUserPackages.isEmpty() || packageName in launchableUserPackages)
 
-        // Check if returning immediately after completing a Mindful Pause for this app
+        // Check if returning immediately after completing a Mindful Pause or inside an Emergency Unlock pass
         val approvedUntil = pauseApprovedUntilElapsedMs[packageName] ?: 0L
-        val isPostPauseReturn = isTrackableUserApp && nowElapsed <= approvedUntil
-        if (isPostPauseReturn) {
+        val isEmergencyUnlocked = isEmergencyUnlockedLocked(packageName)
+        val isPostPauseReturn = isTrackableUserApp && (nowElapsed <= approvedUntil || isEmergencyUnlocked)
+        if (nowElapsed <= approvedUntil && isTrackableUserApp) {
             pauseApprovedUntilElapsedMs.remove(packageName)
             if (pausePendingPackage == packageName) {
                 pausePendingPackage = null
             }
+        } else if (isEmergencyUnlocked && pausePendingPackage == packageName) {
+            pausePendingPackage = null
         }
 
         // Track live app-open count for real user apps (debounced by 3s + distinct foreground transition)
         var currentOpenCount = usageByPkg[packageName]?.openCount ?: 0
+        var isFreshOpen = false
         if (isTrackableUserApp) {
             lastForegroundUserPackage = packageName
             if (!isPostPauseReturn && prevObserved != packageName) {
                 val lastEnded = lastVisitEndElapsedByPkg[packageName]
-                val isFreshOpen = lastEnded == null || (nowElapsed - lastEnded) > 3_000L
+                isFreshOpen = lastEnded == null || (nowElapsed - lastEnded) > 3_000L
                 if (isFreshOpen) {
                     val existing = usageByPkg[packageName] ?: DailyUsageEntity(currentDateKey, packageName)
                     val updated = existing.copy(openCount = existing.openCount + 1)
@@ -491,14 +536,17 @@ class SessionEngine(
             }
         }
 
-        // Mindful Pause: ONLY for apps under an active timer or lock schedule (> threshold opens today)
+        // Mindful Pause: ONLY for fresh opens of apps under an active timer or lock schedule (> threshold opens today)
+        // NEVER fires after completing a Mindful Pause or during/right after an Emergency Unlock pass.
         val appRule = rulesByPkg[packageName]
         val hasActiveTimer = appRule != null && appRule.isEnabled &&
             (appRule.dailyLimitSec != null || appRule.sessionBlockSec != null)
         val hasScheduleLock = perAppSchedules.any { it.isEnabled && it.packageName == packageName } ||
             profiles.any { it.profile.isEnabled && it.apps.any { a -> a.packageName == packageName } }
         if ((hasActiveTimer || hasScheduleLock) &&
+            isFreshOpen &&
             !isPostPauseReturn &&
+            !isEmergencyUnlocked &&
             settings.mindfulPauseEnabled &&
             currentOpenCount > settings.mindfulPauseThreshold
         ) {
@@ -615,6 +663,12 @@ class SessionEngine(
             activeBlockElapsedSec = 0
         )
         runtimeByPkg[packageName] = runtime
+        if (pausePendingPackage == packageName) {
+            pausePendingPackage = null
+        }
+        // Suppress Mindful Pause for the ENTIRE emergency pass + 15s return margin (zero double pause!)
+        pauseApprovedUntilElapsedMs[packageName] =
+            clock.elapsedRealtimeMs() + settings.defaultEmergencyExtensionSec * 1000L + 15_000L
         callback.onPersistRuntime(runtime)
         callback.onStateChanged()
         return true
@@ -789,8 +843,12 @@ class SessionEngine(
         val blockElapsed = activeBlockBaseSec + deltaSec
         val dailyUsed = activeDailyBaseSec + deltaSec
 
-        // 1. Emergency unlock expired?
+        // 1. Active emergency unlock or expired?
         val emergencyUntil = runtime?.emergencyUnlockUntilEpochMs ?: 0L
+        if (isEmergencyUnlockedLocked(expectedPackage, nowEpoch)) {
+            scheduleNextDeadlineLocked(expectedPackage)
+            return
+        }
         if (emergencyUntil in 1L..nowEpoch) {
             val cleared = (runtime ?: AppRuntimeStateEntity(expectedPackage)).copy(
                 emergencyUnlockUntilEpochMs = 0L
@@ -909,7 +967,7 @@ class SessionEngine(
         val usage = usageByPkg[packageName] ?: DailyUsageEntity(currentDateKey, packageName)
 
         // Active emergency unlock temporarily overrides locks (except if Strict Mode was enabled)
-        if (!settings.strictModeEnabled && runtime != null && runtime.emergencyUnlockUntilEpochMs > nowEpoch) {
+        if (isEmergencyUnlockedLocked(packageName, nowEpoch)) {
             return AppLockStatus(isLocked = false)
         }
 
@@ -988,6 +1046,10 @@ class SessionEngine(
 
         return AppLockStatus(isLocked = false)
     }
+
+    private fun isEmergencyUnlockedLocked(packageName: String, nowEpoch: Long = clock.epochMs()): Boolean =
+        !settings.strictModeEnabled &&
+            (runtimeByPkg[packageName]?.emergencyUnlockUntilEpochMs ?: 0L) > nowEpoch
 
     private fun isLockNowActiveAndUnexpiredLocked(): Boolean {
         if (!settings.lockNowActive) return false

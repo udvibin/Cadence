@@ -25,6 +25,9 @@ import com.cadence.app.CadenceApp
 import com.cadence.app.CadenceContainer
 import com.cadence.app.R
 import com.cadence.app.domain.AppLockStatus
+import com.cadence.app.domain.ForegroundTracker
+import com.cadence.app.domain.UsageEventKind
+import com.cadence.app.domain.UsageEventSample
 import com.cadence.app.ui.BlockActivity
 import com.cadence.app.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +39,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
+import kotlin.math.abs
 
 /**
  * The single foreground-app monitor that powers every timer, schedule, Focus lock,
@@ -43,32 +47,43 @@ import java.lang.ref.WeakReference
  *
  * Reliability invariants:
  * - Zero Accessibility: uses UsageStatsManager events only (banking/UPI safe).
- * - Wide initial foreground reconstruction (30m lookback) on start / unlock so unlocking
- *   straight back into an already-open timed app immediately starts its block countdown.
- * - Strictly ignores non-launchable system/autofill/overlay popups (Samsung Pass, GMS,
- *   IME, Edge Panel, etc.) so transient overlays NEVER silently cancel an active block timer.
- * - 1-second watchdog ticks `sessionEngine.tickActiveSessionIfDue()` so OEM Handler throttling
- *   can never stop a 5-minute block from closing the app on time.
- * - Adaptive speed: 100ms on launcher when a lock is armed, 250ms in apps when armed,
- *   400ms for calm timers, 0ms (loop cancelled) while screen is off/locked.
+ * - Uses pure-Kotlin [ForegroundTracker] for multi-activity RESUMED/PAUSED/guarded-STOPPED
+ *   tracking and exact overlap deduplication across poll windows.
+ * - Unconditionally starts polling on ACTION_USER_PRESENT and waits smoothly if keyguard
+ *   is still finishing dismiss (eliminates missed unlock sessions).
+ * - 4-hour initial lookback + queryUsageStats fallback so unlocking straight back into an
+ *   already-open timed app immediately starts its countdown.
+ * - 1-second watchdog ticks `sessionEngine.tickActiveSessionIfDue()` and 5-minute
+ *   UsageStatsManager reconciliation corrects any drift.
  */
 class CadenceMonitorService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
     private var screenReceiver: BroadcastReceiver? = null
+    private var packageReceiver: BroadcastReceiver? = null
     private var usageStatsManager: UsageStatsManager? = null
+    private var powerManager: PowerManager? = null
+    private var keyguardManager: KeyguardManager? = null
     private var timerBanner: TimerBannerOverlay? = null
     private val reusableEvent = UsageEvents.Event()
+    private val sampleBuffer = ArrayList<UsageEventSample>(16)
+    private val tracker = ForegroundTracker()
 
-    @Volatile private var lastForegroundPkg: String? = null
     @Volatile private var forceLockRecheck = false
-    private var lastEventTs = 0L
-    private var lastHandledResumeTs = 0L
+    @Volatile private var initialReconstructed = false
+    private var lastPollWallMs = 0L
+    private var lastScreenOffElapsedMs = 0L
+    private var nextReconcileElapsedMs = 0L
+    private var loggedWaitingForKeyguard = false
+
+    private var lastBlockLaunchPkg: String? = null
+    private var lastBlockLaunchElapsedMs = 0L
     private var lastFallbackPkg: String? = null
     private var lastFallbackElapsedMs = 0L
     private var lastBannerPkg: String? = null
-    private var lastPausedBannerTs = 0L
+    private var recentsPillPkg: String? = null
+    private var recentsPillShownAtElapsedMs = 0L
 
     @Volatile private var imePackages: Set<String> = emptySet()
     @Volatile private var launcherPackages: Set<String> = emptySet()
@@ -78,17 +93,23 @@ class CadenceMonitorService : Service() {
         super.onCreate()
         instanceRef = WeakReference(this)
         usageStatsManager = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+        powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         timerBanner = TimerBannerOverlay(applicationContext)
-        refreshPackageSets()
+        refreshPackageSets(forceRefresh = false)
         refreshForeground()
         registerScreenReceiver()
-        if (isUnlockedAndInteractive()) startPollingIfNeeded()
+        registerPackageReceiver()
+        (application as? CadenceApp)?.container?.diagnosticLogger?.log("SVC_START") {
+            "interactive=${isInteractive()} keyguardLocked=${isKeyguardLocked()}"
+        }
+        if (isInteractive()) startPollingIfNeeded()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         refreshForeground()
-        refreshPackageSets()
-        if (isUnlockedAndInteractive()) startPollingIfNeeded()
+        refreshPackageSets(forceRefresh = false)
+        if (isInteractive()) startPollingIfNeeded()
         return START_STICKY
     }
 
@@ -99,7 +120,10 @@ class CadenceMonitorService : Service() {
         timerBanner?.hide()
         screenReceiver?.let { runCatching { unregisterReceiver(it) } }
         screenReceiver = null
+        packageReceiver?.let { runCatching { unregisterReceiver(it) } }
+        packageReceiver = null
         (application as? CadenceApp)?.container?.let {
+            it.diagnosticLogger.log("SVC_DESTROY")
             it.sessionEngine.onScreenOff()
             it.reminderManager.clearAllReminders()
         }
@@ -112,7 +136,6 @@ class CadenceMonitorService : Service() {
     // Unified single foreground notification (Active Timer > Focus countdown > Silent monitor)
     // ---------------------------------------------------------------------------------------
 
-    /** Re-posts the single foreground notification whenever Focus or an active timed session changes. */
     fun refreshForeground() {
         val container = (application as? CadenceApp)?.container
         val activeTimerNotif = container?.let { buildActiveTimerNotifIfOpen(it) }
@@ -133,12 +156,18 @@ class CadenceMonitorService : Service() {
     private fun buildActiveTimerNotifIfOpen(container: CadenceContainer): Notification? {
         val snap = container.sessionEngine.getActiveSessionSnapshot() ?: return null
         val info = container.sessionEngine.getRemainingBannerInfo(snap.packageName) ?: return null
-        if (info.blockRemainingSec == null && info.dailyRemainingSec == null) return null
+        if (info.emergencyRemainingSec == null &&
+            info.blockRemainingSec == null &&
+            info.dailyRemainingSec == null
+        ) {
+            return null
+        }
         val label = container.installedApps.getAppLabel(snap.packageName)
         return container.reminderManager.buildActiveTimerNotification(
             appLabel = label,
             blockRemainingSec = info.blockRemainingSec,
-            dailyRemainingSec = info.dailyRemainingSec
+            dailyRemainingSec = info.dailyRemainingSec,
+            emergencyRemainingSec = info.emergencyRemainingSec
         )
     }
 
@@ -183,20 +212,27 @@ class CadenceMonitorService : Service() {
     // ---------------------------------------------------------------------------------------
 
     fun resetLastForegroundPackage() {
-        lastForegroundPkg = null
-        lastHandledResumeTs = 0L
-        lastFallbackPkg = null
+        tracker.resetLastForegroundPackage()
         lastBannerPkg = null
-        lastPausedBannerTs = 0L
+        recentsPillPkg = null
+        recentsPillShownAtElapsedMs = 0L
+        lastBlockLaunchPkg = null
+        lastBlockLaunchElapsedMs = 0L
         forceLockRecheck = true
     }
 
     fun launchBlockScreen(targetPackage: String, status: AppLockStatus) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (targetPackage == lastBlockLaunchPkg && (nowElapsed - lastBlockLaunchElapsedMs) < 700L) {
+            return
+        }
+        lastBlockLaunchPkg = targetPackage
+        lastBlockLaunchElapsedMs = nowElapsed
         timerBanner?.hide()
         lastBannerPkg = null
+        recentsPillPkg = null
         val intent = BlockActivity.createIntent(this, targetPackage, status)
         if (Settings.canDrawOverlays(this)) {
-            lastForegroundPkg = targetPackage
             runCatching { startActivity(intent) }.onFailure {
                 showBlockFallbackAlert(targetPackage, intent)
             }
@@ -210,7 +246,15 @@ class CadenceMonitorService : Service() {
         openCountToday: Int,
         pauseDurationSec: Int
     ) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (targetPackage == lastBlockLaunchPkg && (nowElapsed - lastBlockLaunchElapsedMs) < 700L) {
+            return
+        }
+        lastBlockLaunchPkg = targetPackage
+        lastBlockLaunchElapsedMs = nowElapsed
         timerBanner?.hide()
+        lastBannerPkg = null
+        recentsPillPkg = null
         val intent = BlockActivity.createMindfulPauseIntent(
             context = this,
             packageName = targetPackage,
@@ -218,7 +262,6 @@ class CadenceMonitorService : Service() {
             pauseDurationSec = pauseDurationSec
         )
         if (Settings.canDrawOverlays(this)) {
-            lastForegroundPkg = targetPackage
             runCatching { startActivity(intent) }.onFailure {
                 resumeAfterMindfulPauseFallback(targetPackage)
             }
@@ -230,7 +273,7 @@ class CadenceMonitorService : Service() {
     private fun resumeAfterMindfulPauseFallback(targetPackage: String) {
         val container = (application as? CadenceApp)?.container ?: return
         container.sessionEngine.approveMindfulPause(targetPackage)
-        lastForegroundPkg = null
+        tracker.resetLastForegroundPackage()
         container.sessionEngine.onForegroundAppChanged(targetPackage)
     }
 
@@ -240,21 +283,22 @@ class CadenceMonitorService : Service() {
         lastFallbackPkg = targetPackage
         lastFallbackElapsedMs = nowElapsed
         val container = (application as? CadenceApp)?.container ?: return
+        container.diagnosticLogger.log("LOCK_FALLBACK") { "pkg=$targetPackage" }
         val label = container.installedApps.getAppLabel(targetPackage)
         container.reminderManager.triggerBlockFallbackNotification(label, intent)
     }
 
     // ---------------------------------------------------------------------------------------
-    // Adaptive zero-allocation foreground polling + deadline watchdog
+    // Adaptive foreground polling + deadline watchdog + periodic reconciliation
     // ---------------------------------------------------------------------------------------
 
-    private fun isUnlockedAndInteractive(): Boolean {
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        return pm?.isInteractive != false && km?.isKeyguardLocked != true
-    }
+    private fun isInteractive(): Boolean = powerManager?.isInteractive != false
 
-    private fun refreshPackageSets() {
+    private fun isKeyguardLocked(): Boolean = keyguardManager?.isKeyguardLocked == true
+
+    private fun isUnlockedAndInteractive(): Boolean = isInteractive() && !isKeyguardLocked()
+
+    private fun refreshPackageSets(forceRefresh: Boolean) {
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imePackages = imm?.enabledInputMethodList?.mapNotNull { it.packageName }?.toSet().orEmpty()
         val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
@@ -264,8 +308,13 @@ class CadenceMonitorService : Service() {
         val container = (application as? CadenceApp)?.container
         if (container != null) {
             serviceScope.launch {
-                launchablePackages = runCatching { container.installedApps.getLaunchablePackageSet() }
-                    .getOrDefault(launchablePackages)
+                val refreshed = runCatching {
+                    if (forceRefresh) container.refreshDevicePackages()
+                    else container.installedApps.getLaunchablePackageSet()
+                }.getOrNull()
+                if (!refreshed.isNullOrEmpty()) {
+                    launchablePackages = refreshed
+                }
             }
         }
     }
@@ -276,7 +325,6 @@ class CadenceMonitorService : Service() {
         val launchable = launchablePackages
         if (launchable.isEmpty()) return true
         if (pkg in launchable) return true
-        // Also allow explicitly paced/managed non-launcher packages (e.g. Settings)
         return pkg in container.sessionEngine.getExplicitlyManagedPackages()
     }
 
@@ -289,20 +337,58 @@ class CadenceMonitorService : Service() {
                 launchablePackages = runCatching { container.installedApps.getLaunchablePackageSet() }
                     .getOrDefault(emptySet())
             }
-            lastEventTs = 0L
+            initialReconstructed = false
+            lastPollWallMs = 0L
+            loggedWaitingForKeyguard = false
+            val nowElapsedStart = SystemClock.elapsedRealtime()
+            val sleptLong = lastScreenOffElapsedMs > 0L && (nowElapsedStart - lastScreenOffElapsedMs) > 2 * 60_000L
+            nextReconcileElapsedMs = if (sleptLong) nowElapsedStart else nowElapsedStart + RECONCILE_INTERVAL_MS
+
+            container.diagnosticLogger.log("POLL_START") {
+                "interactive=${isInteractive()} keyguardLocked=${isKeyguardLocked()} sleptLong=$sleptLong"
+            }
+
             var lockOrFocus = false
             var nextPeriodicCheckMs = 0L
             while (isActive) {
+                if (!isUnlockedAndInteractive()) {
+                    if (!loggedWaitingForKeyguard) {
+                        loggedWaitingForKeyguard = true
+                        container.diagnosticLogger.log("POLL_WAIT_UNLOCK") {
+                            "interactive=${isInteractive()} keyguardLocked=${isKeyguardLocked()}"
+                        }
+                    }
+                    delay(250L)
+                    continue
+                }
+                loggedWaitingForKeyguard = false
+
                 val now = System.currentTimeMillis()
+                val nowElapsed = SystemClock.elapsedRealtime()
+
+                if (lastPollWallMs > 0L) {
+                    val gapMs = now - lastPollWallMs
+                    if (gapMs > POLL_STALL_WARN_MS) {
+                        container.diagnosticLogger.log("POLL_STALL") { "gapMs=$gapMs" }
+                    }
+                }
+
                 if (forceLockRecheck || now >= nextPeriodicCheckMs) {
                     forceLockRecheck = false
-                    // Watchdog: guarantees active session blocks & daily limits fire even if Handler is throttled
                     runCatching { container.sessionEngine.tickActiveSessionIfDue() }
                     lockOrFocus = container.sessionEngine.hasActiveLockOrFocus()
                     nextPeriodicCheckMs = now + 1_000L
                 }
+
+                if (nowElapsed >= nextReconcileElapsedMs) {
+                    nextReconcileElapsedMs = nowElapsed + RECONCILE_INTERVAL_MS
+                    runCatching { reconcileDailyUsageFromSystem(container) }
+                }
+
                 runCatching { pollOnce(container, now) }
-                val pkg = lastForegroundPkg
+                lastPollWallMs = now
+
+                val pkg = tracker.currentForegroundPkg
                 val onLaunchpad = pkg == null || pkg in launcherPackages || pkg == packageName
                 delay(
                     when {
@@ -312,150 +398,220 @@ class CadenceMonitorService : Service() {
                     }
                 )
             }
+            container.diagnosticLogger.log("POLL_STOP")
         }
     }
 
     private fun pollOnce(container: CadenceContainer, now: Long) {
         val usm = usageStatsManager ?: return
 
-        // On first tick after start/unlock, scan a wide 30m window to reconstruct the TRUE open app
-        // even if the user unlocked directly into an app that resumed minutes ago!
-        if (lastForegroundPkg == null && lastEventTs == 0L) {
-            val initial = detectInitialForegroundApp(usm, container, now)
-            lastEventTs = now
+        if (!initialReconstructed) {
+            initialReconstructed = true
+            val initialSamples = readSamples(usm, now - INITIAL_LOOKBACK_MS, now)
+            var initial = tracker.reconstructInitial(
+                events = initialSamples,
+                isSignificant = { isSignificantPackage(it, container) },
+                isLauncher = { it in launcherPackages }
+            )
+            if (initial == null) {
+                initial = fallbackLatestUsageStats(usm, container, now)
+                if (initial != null) {
+                    tracker.seedInitialForeground(
+                        pkg = initial.first,
+                        timestampMs = initial.second,
+                        isLauncher = initial.first in launcherPackages
+                    )
+                }
+            }
             if (initial != null) {
-                handleForegroundDetected(container, initial.first, initial.second, isNewPackage = true)
+                container.diagnosticLogger.log("FG_INIT") { "pkg=${initial.first} ts=${initial.second}" }
+                handleForegroundChanged(container, initial.first, prevPkg = null)
+            } else {
+                container.diagnosticLogger.log("FG_INIT") { "pkg=none" }
             }
             return
         }
 
-        val begin = if (lastEventTs > 0L) maxOf(lastEventTs - 200L, now - 4_000L) else now - 4_000L
-        val events = usm.queryEvents(begin, now) ?: return
-        val ev = reusableEvent
-        var latestPkg: String? = null
-        var latestTs = 0L
-        var pausedActivePkgTs = 0L
-        val currentFg = lastForegroundPkg
-        while (events.hasNextEvent()) {
-            events.getNextEvent(ev)
-            val type = ev.eventType
-            val isResume = type == UsageEvents.Event.ACTIVITY_RESUMED ||
-                @Suppress("DEPRECATION") (type == UsageEvents.Event.MOVE_TO_FOREGROUND)
-            if (isResume && ev.timeStamp >= latestTs) {
-                val p = ev.packageName
-                if (!p.isNullOrEmpty() && isSignificantPackage(p, container)) {
-                    latestTs = ev.timeStamp
-                    latestPkg = p
+        val begin = if (lastPollWallMs > 0L) {
+            maxOf(lastPollWallMs - 1_000L, now - MAX_POLL_WINDOW_MS)
+        } else {
+            now - MAX_POLL_WINDOW_MS
+        }
+        val samples = readSamples(usm, begin, now)
+        if (samples.isNotEmpty()) {
+            val emitted = tracker.processEvents(
+                events = samples,
+                isSignificant = { isSignificantPackage(it, container) },
+                isLauncher = { it in launcherPackages }
+            )
+            for (i in emitted.indices) {
+                val ev = emitted[i]
+                when (ev) {
+                    is ForegroundTracker.TrackerEvent.ScreenLocked -> {
+                        container.diagnosticLogger.log("SCREEN_LOCK_EV") { "ts=${ev.eventTs}" }
+                        timerBanner?.hide()
+                        container.sessionEngine.onScreenOff()
+                        refreshForeground()
+                    }
+                    is ForegroundTracker.TrackerEvent.ForegroundChanged -> {
+                        container.diagnosticLogger.log("FG_CHANGE") {
+                            "pkg=${ev.newPkg} prev=${ev.prevPkg ?: "none"} ts=${ev.eventTs}"
+                        }
+                        handleForegroundChanged(container, ev.newPkg, ev.prevPkg)
+                    }
+                    is ForegroundTracker.TrackerEvent.SamePackageResumed -> {
+                        container.diagnosticLogger.log("FG_SAME_RESUME") {
+                            "pkg=${ev.pkg} ts=${ev.eventTs}"
+                        }
+                        handleSamePackageResumed(container, ev.pkg)
+                    }
+                    is ForegroundTracker.TrackerEvent.ActiveAppPaused -> {
+                        // Skip internal activity transitions or immediate launches of Cadence/BlockActivity
+                        var superseded = false
+                        for (j in (i + 1) until emitted.size) {
+                            val later = emitted[j]
+                            if ((later is ForegroundTracker.TrackerEvent.SamePackageResumed && later.pkg == ev.pkg) ||
+                                (later is ForegroundTracker.TrackerEvent.ForegroundChanged &&
+                                    (later.newPkg == ev.pkg || later.newPkg == packageName))
+                            ) {
+                                superseded = true
+                                break
+                            }
+                        }
+                        if (!superseded) {
+                            handleActiveAppPaused(container, ev.pkg)
+                        }
+                    }
+                    is ForegroundTracker.TrackerEvent.ActiveAppBackgrounded -> Unit
                 }
-            } else if (
-                currentFg != null &&
-                ev.packageName == currentFg &&
-                (type == UsageEvents.Event.ACTIVITY_PAUSED ||
-                    @Suppress("DEPRECATION") (type == UsageEvents.Event.MOVE_TO_BACKGROUND)) &&
-                ev.timeStamp > pausedActivePkgTs
-            ) {
-                pausedActivePkgTs = ev.timeStamp
             }
         }
 
-        // Detect swipe-up-and-hold into Recents/App Switcher IMMEDIATELY on ACTIVITY_PAUSED
-        // even before the system launcher emits ACTIVITY_RESUMED (e.g., Samsung One UI Recents)!
-        if (currentFg != null &&
-            pausedActivePkgTs > lastHandledResumeTs &&
-            pausedActivePkgTs > lastPausedBannerTs &&
-            (latestPkg == null || latestPkg == currentFg || latestTs < pausedActivePkgTs)
-        ) {
-            lastPausedBannerTs = pausedActivePkgTs
-            if (container.currentSettingsSnapshot.showTimerBanner &&
-                currentFg !in launcherPackages &&
-                currentFg != packageName
-            ) {
-                val info = container.sessionEngine.getRemainingBannerInfo(currentFg)
-                    ?.takeIf { !container.sessionEngine.evaluateLockStatus(currentFg).isLocked }
-                if (info != null) {
-                    val label = container.installedApps.getAppLabel(currentFg)
-                    timerBanner?.show(label, info, liveTick = false, prominent = true, durationMs = 8_000L)
+        // Handle launcher pause returning to a live-tile app OR normal app idle background transition
+        when (val idle = tracker.checkPausedIdle(now, ForegroundTracker.DEFAULT_IDLE_THRESHOLD_MS)) {
+            is ForegroundTracker.TrackerEvent.ForegroundChanged -> {
+                container.diagnosticLogger.log("FG_RECENTS_RETURN") {
+                    "pkg=${idle.newPkg} prev=${idle.prevPkg ?: "none"} ts=${idle.eventTs}"
                 }
+                handleForegroundChanged(container, idle.newPkg, idle.prevPkg)
             }
-        }
-
-        val pkg = latestPkg ?: return
-        if (latestTs > lastEventTs) lastEventTs = latestTs
-
-        if (pkg != lastForegroundPkg) {
-            handleForegroundDetected(container, pkg, latestTs, isNewPackage = true)
-        } else if (latestTs > lastHandledResumeTs) {
-            // Same app resumed again (e.g. returned from Recents or re-launched):
-            // re-enforce if locked, otherwise dismiss Recents pill cleanly.
-            lastHandledResumeTs = latestTs
-            if (container.sessionEngine.evaluateLockStatus(pkg).isLocked) {
-                container.sessionEngine.onForegroundAppChanged(pkg)
-            } else if (lastPausedBannerTs > 0L && latestTs > lastPausedBannerTs) {
-                timerBanner?.hide()
+            is ForegroundTracker.TrackerEvent.ActiveAppBackgrounded -> {
+                container.diagnosticLogger.log("FG_BG_IDLE") {
+                    "pkg=${idle.pkg} pausedAt=${idle.pausedAtTs}"
+                }
+                container.sessionEngine.onActiveAppBackgrounded(idle.pkg)
+                refreshForeground()
             }
+            else -> Unit
         }
     }
 
-    /**
-     * Reconstructs the currently open foreground app across up to 30 minutes of UsageEvents
-     * by tracking RESUMED vs PAUSED/STOPPED pairs, falling back to the most recent RESUMED app.
-     */
-    private fun detectInitialForegroundApp(
+    private fun readSamples(usm: UsageStatsManager, startMs: Long, endMs: Long): List<UsageEventSample> {
+        sampleBuffer.clear()
+        if (endMs <= startMs) return sampleBuffer
+        val events = runCatching { usm.queryEvents(startMs, endMs) }.getOrNull() ?: return sampleBuffer
+        val ev = reusableEvent
+        while (events.hasNextEvent()) {
+            events.getNextEvent(ev)
+            val kind = mapEventKind(ev.eventType) ?: continue
+            sampleBuffer.add(
+                UsageEventSample(
+                    packageName = ev.packageName,
+                    activityKey = ev.className ?: "",
+                    timestampMs = ev.timeStamp,
+                    kind = kind
+                )
+            )
+        }
+        return sampleBuffer
+    }
+
+    @Suppress("DEPRECATION")
+    private fun mapEventKind(eventType: Int): UsageEventKind? = when {
+        eventType == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
+            eventType == UsageEvents.Event.KEYGUARD_SHOWN ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && eventType == UsageEvents.Event.DEVICE_SHUTDOWN) ->
+            UsageEventKind.SCREEN_OFF
+
+        eventType == UsageEvents.Event.MOVE_TO_FOREGROUND ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && eventType == UsageEvents.Event.ACTIVITY_RESUMED) ->
+            UsageEventKind.ACTIVITY_RESUMED
+
+        eventType == UsageEvents.Event.MOVE_TO_BACKGROUND ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && eventType == UsageEvents.Event.ACTIVITY_PAUSED) ->
+            UsageEventKind.ACTIVITY_PAUSED
+
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && eventType == UsageEvents.Event.ACTIVITY_STOPPED ->
+            UsageEventKind.ACTIVITY_STOPPED
+
+        else -> null
+    }
+
+    private fun fallbackLatestUsageStats(
         usm: UsageStatsManager,
         container: CadenceContainer,
         now: Long
     ): Pair<String, Long>? {
-        val events = usm.queryEvents(now - INITIAL_LOOKBACK_MS, now) ?: return null
-        val ev = reusableEvent
-        val openByPkg = HashMap<String, Long>(8)
-        var lastResumedPkg: String? = null
-        var lastResumedTs = 0L
-        while (events.hasNextEvent()) {
-            events.getNextEvent(ev)
-            val p = ev.packageName ?: continue
-            if (p.isEmpty() || !isSignificantPackage(p, container)) continue
-            when (ev.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED,
-                @Suppress("DEPRECATION") UsageEvents.Event.MOVE_TO_FOREGROUND -> {
-                    openByPkg[p] = ev.timeStamp
-                    if (ev.timeStamp >= lastResumedTs) {
-                        lastResumedTs = ev.timeStamp
-                        lastResumedPkg = p
-                    }
-                }
-                UsageEvents.Event.ACTIVITY_PAUSED,
-                UsageEvents.Event.ACTIVITY_STOPPED,
-                @Suppress("DEPRECATION") UsageEvents.Event.MOVE_TO_BACKGROUND -> {
-                    openByPkg.remove(p)
-                }
-            }
+        val stats = runCatching {
+            usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 60_000L, now)
+        }.getOrNull().orEmpty()
+        val minTs = now - 3 * 60_000L
+        val latest = stats
+            .filter { !it.packageName.isNullOrEmpty() && it.lastTimeUsed >= minTs && isSignificantPackage(it.packageName, container) }
+            .maxByOrNull { it.lastTimeUsed }
+            ?: return null
+        return latest.packageName to latest.lastTimeUsed
+    }
+
+    private fun handleActiveAppPaused(container: CadenceContainer, pkg: String) {
+        if (!container.currentSettingsSnapshot.showTimerBanner) return
+        if (pkg in launcherPackages || pkg == packageName) return
+        if (container.sessionEngine.isMindfulPausePendingFor(pkg)) return
+        if (pkg == lastBlockLaunchPkg && (SystemClock.elapsedRealtime() - lastBlockLaunchElapsedMs) < 1_500L) {
+            return
         }
-        val activeEntry = openByPkg.entries.maxByOrNull { it.value }
-        return when {
-            activeEntry != null -> activeEntry.key to activeEntry.value
-            lastResumedPkg != null -> lastResumedPkg to lastResumedTs
-            else -> null
+        val lockStatus = container.sessionEngine.evaluateLockStatus(pkg)
+        if (lockStatus.isLocked) return
+        val info = container.sessionEngine.getRemainingBannerInfo(pkg) ?: return
+        val label = container.installedApps.getAppLabel(pkg)
+        recentsPillPkg = pkg
+        recentsPillShownAtElapsedMs = SystemClock.elapsedRealtime()
+        container.diagnosticLogger.log("PILL_SHOW") {
+            "mode=recents pkg=$pkg dailyRem=${info.dailyRemainingSec} blockRem=${info.blockRemainingSec} emergRem=${info.emergencyRemainingSec}"
+        }
+        timerBanner?.show(label, info, liveTick = false, prominent = true, durationMs = 6_500L)
+    }
+
+    private fun handleSamePackageResumed(container: CadenceContainer, pkg: String) {
+        if (pkg in launcherPackages || pkg == packageName) return
+        val engine = container.sessionEngine
+        val isLocked = engine.evaluateLockStatus(pkg).isLocked
+        val needsRestart = engine.isPackageManaged(pkg) &&
+            engine.getActiveSessionSnapshot()?.packageName != pkg &&
+            !engine.isMindfulPausePendingFor(pkg)
+        if (isLocked || needsRestart) {
+            engine.onForegroundAppChanged(pkg)
+            refreshForeground()
+        } else {
+            timerBanner?.hide()
+            recentsPillPkg = null
         }
     }
 
-    private fun handleForegroundDetected(
+    private fun handleForegroundChanged(
         container: CadenceContainer,
         pkg: String,
-        eventTs: Long,
-        isNewPackage: Boolean
+        prevPkg: String?
     ) {
-        val prevPkg = lastForegroundPkg
-        lastForegroundPkg = pkg
-        lastHandledResumeTs = eventTs
-
-        if (isNewPackage) {
-            container.sessionEngine.onForegroundAppChanged(pkg)
+        container.sessionEngine.onForegroundAppChanged(pkg)
+        val activeSnap = container.sessionEngine.getActiveSessionSnapshot()
+        if (activeSnap != null && activeSnap.packageName == pkg) {
+            container.diagnosticLogger.log("SESSION_START") {
+                "pkg=$pkg blockLimit=${activeSnap.effectiveBlockLimitSec} dailyUsed=${activeSnap.dailyUsedSec} dailyLimit=${activeSnap.dailyLimitSec}"
+            }
         }
-
-        // Update unified live notification (shows active block/daily countdown if timed app is open)
         refreshForeground()
 
-        // Update sleek bottom remaining-time pill (ONLY on timed apps or Launcher/Recents after timed app)
         val showBanner = container.currentSettingsSnapshot.showTimerBanner
         if (!showBanner) {
             timerBanner?.hide()
@@ -463,8 +619,16 @@ class CadenceMonitorService : Service() {
         }
 
         if (pkg in launcherPackages) {
-            // User minimized to Recents / Home right after a timed app -> ALWAYS show prominent Indigo pill
             lastBannerPkg = null
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val justShowedRecents = recentsPillPkg != null &&
+                (nowElapsed - recentsPillShownAtElapsedMs) <= 1_500L &&
+                (prevPkg == null || recentsPillPkg == prevPkg)
+            if (justShowedRecents) {
+                // Keep the Recents pill briefly instead of re-spawning a fresh 8s banner on Home
+                timerBanner?.shortenTimeout(3_500L)
+                return
+            }
             val recent = if (prevPkg != null && prevPkg !in launcherPackages && prevPkg != packageName) {
                 container.sessionEngine.getRemainingBannerInfo(prevPkg)
                     ?.takeIf { !container.sessionEngine.evaluateLockStatus(prevPkg).isLocked }
@@ -473,59 +637,104 @@ class CadenceMonitorService : Service() {
             }
             if (recent != null) {
                 val label = container.installedApps.getAppLabel(recent.packageName)
-                timerBanner?.show(label, recent, liveTick = false, prominent = true, durationMs = 8_000L)
+                recentsPillPkg = recent.packageName
+                recentsPillShownAtElapsedMs = nowElapsed
+                container.diagnosticLogger.log("PILL_SHOW") {
+                    "mode=launcher pkg=${recent.packageName} dailyRem=${recent.dailyRemainingSec} blockRem=${recent.blockRemainingSec} emergRem=${recent.emergencyRemainingSec}"
+                }
+                timerBanner?.show(label, recent, liveTick = false, prominent = true, durationMs = 5_000L)
             } else {
+                recentsPillPkg = null
                 timerBanner?.hide()
             }
             return
         }
 
-        val snap = container.sessionEngine.getActiveSessionSnapshot()
-        if (snap != null && snap.packageName == pkg) {
+        if (activeSnap != null && activeSnap.packageName == pkg) {
             val info = container.sessionEngine.getRemainingBannerInfo(pkg)
             if (info != null && pkg != lastBannerPkg) {
                 lastBannerPkg = pkg
+                recentsPillPkg = null
                 val label = container.installedApps.getAppLabel(pkg)
-                timerBanner?.show(label, info, liveTick = true, prominent = false, durationMs = 4_500L)
+                container.diagnosticLogger.log("PILL_SHOW") {
+                    "mode=inapp pkg=$pkg dailyRem=${info.dailyRemainingSec} blockRem=${info.blockRemainingSec} emergRem=${info.emergencyRemainingSec}"
+                }
+                timerBanner?.show(label, info, liveTick = true, prominent = false, durationMs = 3_500L)
             }
         } else {
-            // Untimed app (banking, UPI, system, Cadence, etc.) -> NEVER show banner!
             lastBannerPkg = null
+            recentsPillPkg = null
             timerBanner?.hide()
         }
+    }
+
+    private suspend fun reconcileDailyUsageFromSystem(container: CadenceContainer) {
+        val settings = container.currentSettingsSnapshot
+        val summary = container.screenTime.getTodaySummary(
+            dailyResetMinute = settings.dailyResetMinute,
+            excludedPackages = settings.excludedScreenTimePackages,
+            forceRefresh = true
+        )
+        val managed = container.sessionEngine.getExplicitlyManagedPackages()
+        for (stat in summary.appStats) {
+            if (stat.packageName !in managed) continue
+            val trackedSec = container.sessionEngine.getDailyUsage(stat.packageName).totalForegroundSec
+            val driftSec = abs(stat.totalForegroundSec - trackedSec)
+            if (driftSec > 15) {
+                container.diagnosticLogger.log("USAGE_RECONCILE") {
+                    "pkg=${stat.packageName} sysSec=${stat.totalForegroundSec} engineSec=$trackedSec driftSec=$driftSec"
+                }
+            }
+        }
+        container.sessionEngine.seedDailyUsageFromSystem(
+            statsByPkg = summary.appStats.associate { it.packageName to it.totalForegroundSec },
+            opensByPkg = summary.appStats.associate { it.packageName to it.launchCount }
+        )
     }
 
     private fun registerScreenReceiver() {
         if (screenReceiver != null) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
+                val container = (application as? CadenceApp)?.container
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> {
+                        container?.diagnosticLogger?.log("SCREEN_OFF")
+                        lastScreenOffElapsedMs = SystemClock.elapsedRealtime()
                         pollJob?.cancel()
                         pollJob = null
-                        lastForegroundPkg = null
-                        lastEventTs = 0L
+                        tracker.reset()
+                        initialReconstructed = false
+                        lastPollWallMs = 0L
                         lastBannerPkg = null
-                        lastPausedBannerTs = 0L
+                        recentsPillPkg = null
+                        recentsPillShownAtElapsedMs = 0L
                         timerBanner?.hide()
-                        (application as? CadenceApp)?.container?.let {
+                        container?.let {
                             it.sessionEngine.onScreenOff()
                             it.reminderManager.clearAllReminders()
                         }
                         refreshForeground()
                     }
                     Intent.ACTION_SCREEN_ON -> {
-                        if (isUnlockedAndInteractive()) {
-                            (application as? CadenceApp)?.container?.onDateOrClockChangedAsync()
+                        container?.diagnosticLogger?.log("SCREEN_ON") {
+                            "interactive=${isInteractive()} keyguardLocked=${isKeyguardLocked()}"
+                        }
+                        if (isInteractive()) {
+                            container?.onDateOrClockChangedAsync()
                             startPollingIfNeeded()
                         }
                     }
                     Intent.ACTION_USER_PRESENT -> {
-                        (application as? CadenceApp)?.container?.onDateOrClockChangedAsync()
-                        if (isUnlockedAndInteractive()) startPollingIfNeeded()
+                        container?.diagnosticLogger?.log("USER_PRESENT") {
+                            "interactive=${isInteractive()} keyguardLocked=${isKeyguardLocked()}"
+                        }
+                        container?.onDateOrClockChangedAsync()
+                        // Unconditionally start polling on USER_PRESENT; loop waits if keyguard is still dismissing.
+                        startPollingIfNeeded()
                     }
                     Intent.ACTION_DATE_CHANGED, Intent.ACTION_TIME_CHANGED -> {
-                        (application as? CadenceApp)?.container?.onDateOrClockChangedAsync()
+                        container?.onDateOrClockChangedAsync()
                     }
                 }
             }
@@ -541,9 +750,28 @@ class CadenceMonitorService : Service() {
         screenReceiver = receiver
     }
 
+    private fun registerPackageReceiver() {
+        if (packageReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                refreshPackageSets(forceRefresh = true)
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addDataScheme("package")
+        }
+        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        packageReceiver = receiver
+    }
+
     companion object {
         const val CHANNEL_MONITOR = "cadence_app_monitor"
-        private const val INITIAL_LOOKBACK_MS = 30 * 60_000L
+        private const val INITIAL_LOOKBACK_MS = 4L * 60 * 60_000L
+        private const val MAX_POLL_WINDOW_MS = 60_000L
+        private const val POLL_STALL_WARN_MS = 2_000L
+        private const val RECONCILE_INTERVAL_MS = 5 * 60_000L
         private const val POLL_TURBO_MS = 100L
         private const val POLL_ARMED_MS = 250L
         private const val POLL_CALM_MS = 400L

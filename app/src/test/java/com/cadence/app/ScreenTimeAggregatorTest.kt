@@ -128,4 +128,28 @@ class ScreenTimeAggregatorTest {
         assertEquals(30 * 60_000L, hourlyTotals[1])
         assertEquals(0L, hourlyTotals[2])
     }
+
+    @Test
+    fun quickstepRecentsLauncherResumeDoesNotCutOffLiveTileAppSession() {
+        val chrome = "com.android.chrome"
+        val launcher = "com.google.android.apps.nexuslauncher"
+        val t0 = 50_000_000L
+        val events = listOf(
+            UsageEventSample(chrome, "FirstRunActivity", t0, UsageEventKind.ACTIVITY_RESUMED),
+            // Quickstep live-tile Recents briefly resumes launcher without pausing Chrome
+            UsageEventSample(launcher, "NexusLauncherActivity", t0 + 3_000L, UsageEventKind.ACTIVITY_RESUMED),
+            UsageEventSample(launcher, "NexusLauncherActivity", t0 + 14_000L, UsageEventKind.ACTIVITY_PAUSED),
+            UsageEventSample(launcher, "NexusLauncherActivity", t0 + 14_200L, UsageEventKind.ACTIVITY_STOPPED),
+            // User stays in Chrome until 2m total
+            UsageEventSample(chrome, "FirstRunActivity", t0 + 120_000L, UsageEventKind.ACTIVITY_PAUSED)
+        )
+
+        val buckets = UsageEventAggregator.aggregateIntoBuckets(
+            events = events,
+            boundaries = longArrayOf(t0, t0 + 600_000L),
+            excludedPackages = setOf(launcher)
+        )
+
+        assertEquals(120_000L, buckets[0].durationMsByPkg[chrome])
+    }
 }

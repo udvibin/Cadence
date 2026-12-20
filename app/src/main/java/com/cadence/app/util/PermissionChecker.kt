@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -24,8 +25,19 @@ object PermissionChecker {
     fun checkHealth(context: Context): PermissionHealth = PermissionHealth(
         usageAccessGranted = hasUsageAccess(context),
         overlayGranted = Settings.canDrawOverlays(context),
-        notificationsGranted = hasNotificationPermission(context)
+        notificationsGranted = hasNotificationPermission(context),
+        batteryUnrestricted = isIgnoringBatteryOptimizations(context)
     )
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun batteryOptimizationSettingsIntent(): Intent =
+        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
 
     fun hasUsageAccess(context: Context): Boolean {
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false

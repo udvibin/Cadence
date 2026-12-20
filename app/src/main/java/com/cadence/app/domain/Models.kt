@@ -161,7 +161,8 @@ data class GlobalSettings(
     val pinnedWidgetPackages: List<String> = emptyList(),
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val onboardingCompleted: Boolean = false,
-    val showTimerBanner: Boolean = true
+    val showTimerBanner: Boolean = true,
+    val diagnosticModeEnabled: Boolean = false
 )
 
 @Immutable
@@ -169,14 +170,16 @@ data class RemainingBannerInfo(
     val packageName: String,
     val blockRemainingSec: Int?,
     val dailyRemainingSec: Int?,
-    val isInGrace: Boolean = false
+    val isInGrace: Boolean = false,
+    val emergencyRemainingSec: Int? = null
 )
 
 @Immutable
 data class PermissionHealth(
     val usageAccessGranted: Boolean,
     val overlayGranted: Boolean,
-    val notificationsGranted: Boolean
+    val notificationsGranted: Boolean,
+    val batteryUnrestricted: Boolean = true
 ) {
     val allCoreGranted: Boolean
         get() = usageAccessGranted && overlayGranted
