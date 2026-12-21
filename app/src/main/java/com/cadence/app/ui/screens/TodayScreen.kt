@@ -80,6 +80,7 @@ private data class HomeAppRowModel(
     val usedTodaySec: Int,
     val opensToday: Int,
     val rule: AppRuleEntity?,
+    val effectiveDailyLimitSec: Int?,
     val lockStatus: AppLockStatus
 )
 
@@ -123,6 +124,7 @@ fun TodayScreen(
                     usedTodaySec = viewModel.getTrackedUsedTodaySec(rule.packageName),
                     opensToday = viewModel.getTrackedOpensToday(rule.packageName),
                     rule = rule,
+                    effectiveDailyLimitSec = viewModel.getEffectiveDailyLimitSec(rule.packageName),
                     lockStatus = viewModel.evaluateLockStatus(rule.packageName)
                 )
             )
@@ -130,13 +132,15 @@ fun TodayScreen(
         val todayStats = todaySummary?.appStats.orEmpty()
         for (stat in todayStats) {
             if (seen.add(stat.packageName)) {
+                val appRule = rulesByPkg[stat.packageName]
                 list.add(
                     HomeAppRowModel(
                         packageName = stat.packageName,
                         label = stat.label,
                         usedTodaySec = stat.totalForegroundSec,
                         opensToday = maxOf(stat.launchCount, viewModel.getTrackedOpensToday(stat.packageName)),
-                        rule = rulesByPkg[stat.packageName],
+                        rule = appRule,
+                        effectiveDailyLimitSec = viewModel.getEffectiveDailyLimitSec(stat.packageName),
                         lockStatus = viewModel.evaluateLockStatus(stat.packageName)
                     )
                 )
@@ -538,6 +542,7 @@ private fun HomeAppRow(
     onClick: () -> Unit
 ) {
     val rule = row.rule
+    val effectiveDailyLimit = row.effectiveDailyLimitSec ?: rule?.dailyLimitSec
     val status = row.lockStatus
     var rowNowMs by remember(status.unlockAtEpochMs) { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -576,8 +581,8 @@ private fun HomeAppRow(
         }
         rule?.isEnabled == true -> buildString {
             append(formatDurationShort(row.usedTodaySec))
-            if (rule.dailyLimitSec != null) {
-                append(" / ${formatDurationShort(rule.dailyLimitSec)}")
+            if (effectiveDailyLimit != null) {
+                append(" / ${formatDurationShort(effectiveDailyLimit)}")
             }
             if (rule.sessionBlockSec != null) {
                 append(" · ${formatDurationShort(rule.sessionBlockSec)} block")
@@ -611,9 +616,9 @@ private fun HomeAppRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (rule?.isEnabled == true && rule.dailyLimitSec != null && rule.dailyLimitSec > 0) {
+            if (rule?.isEnabled == true && effectiveDailyLimit != null && effectiveDailyLimit > 0) {
                 Spacer(modifier = Modifier.height(6.dp))
-                val progress = (row.usedTodaySec.toFloat() / rule.dailyLimitSec.toFloat()).coerceIn(0f, 1f)
+                val progress = (row.usedTodaySec.toFloat() / effectiveDailyLimit.toFloat()).coerceIn(0f, 1f)
                 PacingPillBar(
                     progress = progress,
                     fillColor = if (progress >= 1f) CadenceColors.Coral else CadenceColors.indigoAccent(),

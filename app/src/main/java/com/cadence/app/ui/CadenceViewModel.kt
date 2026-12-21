@@ -197,6 +197,9 @@ class CadenceViewModel(application: Application) : AndroidViewModel(application)
     fun evaluateLockStatus(packageName: String): AppLockStatus =
         container.sessionEngine.evaluateLockStatus(packageName)
 
+    fun getEffectiveDailyLimitSec(packageName: String): Int? =
+        container.sessionEngine.getEffectiveDailyLimitSec(packageName)
+
     fun getTrackedUsedTodaySec(packageName: String): Int {
         val engineSec = container.sessionEngine.getDailyUsage(packageName).totalForegroundSec
         val usageStatsSec = todayStatsByPkg[packageName]?.totalForegroundSec ?: 0

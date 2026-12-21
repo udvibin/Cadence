@@ -304,12 +304,14 @@ class SessionEngine(
         val dailyUsed = activeDailyBaseSec + delta
 
         val emergencyUntil = runtime?.emergencyUnlockUntilEpochMs ?: 0L
-        if (isEmergencyUnlockedLocked(pkg, nowEpoch)) return
+        val focusLocked = isLockNowActiveAndUnexpiredLocked() && isCoveredByLockNowLocked(pkg)
+        if (!focusLocked && isEmergencyUnlockedLocked(pkg, nowEpoch)) return
 
+        val effectiveDailyLimit = effectiveDailyLimitSecLocked(pkg, rule)
         val emergencyExpired = emergencyUntil in 1L..nowEpoch
-        val dailyHit = rule?.dailyLimitSec != null && dailyUsed >= rule.dailyLimitSec
+        val dailyHit = effectiveDailyLimit != null && dailyUsed >= effectiveDailyLimit
         val blockHit = rule?.sessionBlockSec != null && blockElapsed >= rule.sessionBlockSec
-        val scheduleHit = evaluateLockStatusLocked(pkg).isLocked
+        val scheduleHit = focusLocked || evaluateLockStatusLocked(pkg).isLocked
 
         if (emergencyExpired || dailyHit || blockHit || scheduleHit) {
             onDeadlineFired(pkg)
@@ -331,10 +333,12 @@ class SessionEngine(
         val usage = usageByPkg[packageName] ?: DailyUsageEntity(currentDateKey, packageName)
         val runtime = runtimeByPkg[packageName]
 
+        val effectiveDailyLimit = effectiveDailyLimitSecLocked(packageName, rule)
+
         // Active emergency override -> report emergency pass countdown as primary
         if (isEmergencyUnlockedLocked(packageName, nowEpoch)) {
             val emergRem = ((runtime!!.emergencyUnlockUntilEpochMs - nowEpoch) / 1000L).toInt().coerceAtLeast(1)
-            val dailyRem = rule.dailyLimitSec?.let { limit ->
+            val dailyRem = effectiveDailyLimit?.let { limit ->
                 val used = if (activePackage == packageName) {
                     activeDailyBaseSec + currentActiveElapsedSecLocked()
                 } else {
@@ -355,7 +359,7 @@ class SessionEngine(
             val delta = currentActiveElapsedSecLocked()
             val dailyUsed = activeDailyBaseSec + delta
             val blockElapsed = activeBlockBaseSec + delta
-            val dailyRem = rule.dailyLimitSec?.let { (it - dailyUsed).coerceAtLeast(0) }
+            val dailyRem = effectiveDailyLimit?.let { (it - dailyUsed).coerceAtLeast(0) }
             val blockRem = rule.sessionBlockSec?.let { b ->
                 val raw = (b - blockElapsed).coerceAtLeast(0)
                 if (dailyRem != null) minOf(raw, dailyRem) else raw
@@ -376,7 +380,7 @@ class SessionEngine(
             }
             val inGrace = runtime != null && runtime.activeBlockElapsedSec > 0 && elapsedAwayMs in 0..graceMs
             val blockElapsed = if (inGrace) runtime!!.activeBlockElapsedSec else 0
-            val dailyRem = rule.dailyLimitSec?.let { (it - usage.totalForegroundSec).coerceAtLeast(0) }
+            val dailyRem = effectiveDailyLimit?.let { (it - usage.totalForegroundSec).coerceAtLeast(0) }
             val blockRem = rule.sessionBlockSec?.let { b ->
                 val raw = (b - blockElapsed).coerceAtLeast(0)
                 if (dailyRem != null) minOf(raw, dailyRem) else raw
@@ -621,54 +625,100 @@ class SessionEngine(
     }
 
     @Synchronized
+    fun getEffectiveDailyLimitSec(packageName: String): Int? {
+        checkDailyRolloverLocked()
+        return effectiveDailyLimitSecLocked(packageName, rulesByPkg[packageName])
+    }
+
+    @Synchronized
     fun getActiveSessionSnapshot(): ActiveSessionSnapshot? {
         val pkg = activePackage ?: return null
         val rule = rulesByPkg[pkg]
         val delta = currentActiveElapsedSecLocked()
         val blockElapsed = activeBlockBaseSec + delta
         val dailyUsed = activeDailyBaseSec + delta
-        val effectiveBlockLimit = computeEffectiveBlockLimitSecLocked(rule, dailyUsed)
+        val effectiveDailyLimit = effectiveDailyLimitSecLocked(pkg, rule)
+        val effectiveBlockLimit = computeEffectiveBlockLimitSecLocked(pkg, rule, dailyUsed)
         return ActiveSessionSnapshot(
             packageName = pkg,
             phase = SessionPhase.ACTIVE,
             blockElapsedSec = blockElapsed,
             effectiveBlockLimitSec = effectiveBlockLimit,
             dailyUsedSec = dailyUsed,
-            dailyLimitSec = rule?.dailyLimitSec,
+            dailyLimitSec = effectiveDailyLimit,
             graceWindowSec = rule?.graceWindowSec ?: settings.defaultGraceSec,
             lastChangeElapsedMs = activeSessionStartElapsedMs
         )
     }
 
     /**
-     * Grants a friction-based emergency unlock pass if allowed (Strict Mode off & passes > 0).
+     * Grants a friction-based emergency unlock pass if allowed (Strict Mode off, not Focus, passes > 0).
+     *
+     * - For [LockReason.DAILY_LIMIT], adds [GlobalSettings.defaultEmergencyExtensionSec] to today's
+     *   effective daily limit (usage-based budget that resets automatically on the next logical day).
+     * - For [LockReason.COOLDOWN] / [LockReason.SCHEDULE], grants a temporary wall-clock override.
      */
     @Synchronized
     fun grantEmergencyUnlock(packageName: String): Boolean {
         checkDailyRolloverLocked()
-        if (settings.strictModeEnabled) return false
+        val status = evaluateLockStatusLocked(packageName)
+        if (!status.isLocked || !status.canEmergencyUnlock || status.reason == LockReason.LOCK_NOW) {
+            return false
+        }
         val rule = rulesByPkg[packageName]
         val maxPasses = rule?.customEmergencyPasses ?: settings.defaultDailyPasses
         val usage = usageByPkg[packageName] ?: DailyUsageEntity(currentDateKey, packageName)
         if (usage.emergencyPassesUsed >= maxPasses) return false
+
+        val extSec = settings.defaultEmergencyExtensionSec
+        if (pausePendingPackage == packageName) {
+            pausePendingPackage = null
+        }
+
+        if (status.reason == LockReason.DAILY_LIMIT) {
+            val baseLimit = rule?.takeIf { it.isEnabled }?.dailyLimitSec ?: return false
+            val usedToday = if (activePackage == packageName) {
+                activeDailyBaseSec + currentActiveElapsedSecLocked()
+            } else {
+                usage.totalForegroundSec
+            }
+            val targetLimit = maxOf(baseLimit + usage.bonusDailyLimitSec, usedToday) + extSec
+            val newBonus = (targetLimit - baseLimit).coerceAtLeast(usage.bonusDailyLimitSec + extSec)
+            val updatedUsage = usage.copy(
+                emergencyPassesUsed = usage.emergencyPassesUsed + 1,
+                bonusDailyLimitSec = newBonus
+            )
+            usageByPkg[packageName] = updatedUsage
+            callback.onPersistUsage(updatedUsage)
+
+            val runtime = (runtimeByPkg[packageName] ?: AppRuntimeStateEntity(packageName)).copy(
+                activeBlockElapsedSec = 0,
+                lastBackgroundEpochMs = 0L,
+                cooldownUntilEpochMs = 0L,
+                emergencyUnlockUntilEpochMs = 0L
+            )
+            runtimeByPkg[packageName] = runtime
+            lastBackgroundElapsedByPkg.remove(packageName)
+            pauseApprovedUntilElapsedMs[packageName] = clock.elapsedRealtimeMs() + 20_000L
+            callback.onPersistRuntime(runtime)
+            callback.onStateChanged()
+            return true
+        }
 
         val updatedUsage = usage.copy(emergencyPassesUsed = usage.emergencyPassesUsed + 1)
         usageByPkg[packageName] = updatedUsage
         callback.onPersistUsage(updatedUsage)
 
         val nowEpoch = clock.epochMs()
-        val untilEpoch = nowEpoch + settings.defaultEmergencyExtensionSec * 1000L
+        val untilEpoch = nowEpoch + extSec * 1000L
         val runtime = (runtimeByPkg[packageName] ?: AppRuntimeStateEntity(packageName)).copy(
             emergencyUnlockUntilEpochMs = untilEpoch,
             activeBlockElapsedSec = 0
         )
         runtimeByPkg[packageName] = runtime
-        if (pausePendingPackage == packageName) {
-            pausePendingPackage = null
-        }
         // Suppress Mindful Pause for the ENTIRE emergency pass + 15s return margin (zero double pause!)
         pauseApprovedUntilElapsedMs[packageName] =
-            clock.elapsedRealtimeMs() + settings.defaultEmergencyExtensionSec * 1000L + 15_000L
+            clock.elapsedRealtimeMs() + extSec * 1000L + 15_000L
         callback.onPersistRuntime(runtime)
         callback.onStateChanged()
         return true
@@ -785,7 +835,8 @@ class SessionEngine(
         }
 
         // Compute seconds remaining until each possible enforcement boundary
-        val dailyRemSec = rule?.dailyLimitSec?.let { (it - dailyUsed).coerceAtLeast(0) }
+        val effectiveDailyLimit = effectiveDailyLimitSecLocked(packageName, rule)
+        val dailyRemSec = effectiveDailyLimit?.let { (it - dailyUsed).coerceAtLeast(0) }
         val blockRemSec = rule?.sessionBlockSec?.let { (it - blockElapsed).coerceAtLeast(0) }
         val nextScheduleStartMs = ScheduleEvaluator.nextScheduleStartEpochMs(
             packageName = packageName,
@@ -864,7 +915,7 @@ class SessionEngine(
         }
 
         // 2. Daily limit reached?
-        val dailyLimit = rule?.dailyLimitSec
+        val dailyLimit = effectiveDailyLimitSecLocked(expectedPackage, rule)
         if (dailyLimit != null && dailyUsed >= dailyLimit) {
             stopActiveSessionLocked(commitElapsed = true, recordGraceStart = false)
             val status = evaluateLockStatusLocked(expectedPackage)
@@ -931,7 +982,7 @@ class SessionEngine(
 
         // 5. Otherwise, a pre-expiry reminder threshold was reached!
         if (rule != null) {
-            val dailyRem = rule.dailyLimitSec?.let { (it - dailyUsed).coerceAtLeast(0) }
+            val dailyRem = effectiveDailyLimitSecLocked(expectedPackage, rule)?.let { (it - dailyUsed).coerceAtLeast(0) }
             val blockRem = rule.sessionBlockSec?.let { (it - blockElapsed).coerceAtLeast(0) }
             val minRem = listOfNotNull(dailyRem, blockRem).minOrNull()
             val isDailyTighter = dailyRem != null && (blockRem == null || dailyRem <= blockRem)
@@ -966,16 +1017,7 @@ class SessionEngine(
         val runtime = runtimeByPkg[packageName]
         val usage = usageByPkg[packageName] ?: DailyUsageEntity(currentDateKey, packageName)
 
-        // Active emergency unlock temporarily overrides locks (except if Strict Mode was enabled)
-        if (isEmergencyUnlockedLocked(packageName, nowEpoch)) {
-            return AppLockStatus(isLocked = false)
-        }
-
-        val maxPasses = rule?.customEmergencyPasses ?: settings.defaultDailyPasses
-        val remainingPasses = (maxPasses - usage.emergencyPassesUsed).coerceAtLeast(0)
-        val canEmergency = !settings.strictModeEnabled && remainingPasses > 0
-
-        // Priority 1: Focus Session (Blocklist or Allowlist)
+        // Priority 1: Focus Session (Blocklist or Allowlist) — never bypassable with emergency passes
         if (isLockNowActiveAndUnexpiredLocked() && isCoveredByLockNowLocked(packageName)) {
             val until = settings.lockNowUntilEpochMs
             val detail = when {
@@ -989,10 +1031,19 @@ class SessionEngine(
                 reason = LockReason.LOCK_NOW,
                 detailLabel = detail,
                 unlockAtEpochMs = until,
-                canEmergencyUnlock = canEmergency,
-                remainingEmergencyPasses = remainingPasses
+                canEmergencyUnlock = false,
+                remainingEmergencyPasses = 0
             )
         }
+
+        // Active emergency unlock temporarily overrides Schedule / Cooldown locks (except if Strict Mode was enabled)
+        if (isEmergencyUnlockedLocked(packageName, nowEpoch)) {
+            return AppLockStatus(isLocked = false)
+        }
+
+        val maxPasses = rule?.customEmergencyPasses ?: settings.defaultDailyPasses
+        val remainingPasses = (maxPasses - usage.emergencyPassesUsed).coerceAtLeast(0)
+        val canEmergency = !settings.strictModeEnabled && remainingPasses > 0
 
         // Priority 2: Active Lock Profile or Per-App Schedule
         val activeSchedule = ScheduleEvaluator.evaluateActiveSchedule(
@@ -1014,17 +1065,18 @@ class SessionEngine(
         }
 
         // Priority 3: Daily Limit Reached
-        if (rule != null && rule.isEnabled && rule.dailyLimitSec != null) {
+        val effectiveDailyLimit = effectiveDailyLimitSecLocked(packageName, rule)
+        if (effectiveDailyLimit != null) {
             val usedToday = if (activePackage == packageName) {
                 activeDailyBaseSec + currentActiveElapsedSecLocked()
             } else {
                 usage.totalForegroundSec
             }
-            if (usedToday >= rule.dailyLimitSec) {
+            if (usedToday >= effectiveDailyLimit) {
                 return AppLockStatus(
                     isLocked = true,
                     reason = LockReason.DAILY_LIMIT,
-                    detailLabel = "Daily limit reached (${formatDurationShort(rule.dailyLimitSec)})",
+                    detailLabel = "Daily limit reached (${formatDurationShort(effectiveDailyLimit)})",
                     unlockAtEpochMs = nextDailyResetEpochMsLocked(nowEpoch),
                     canEmergencyUnlock = canEmergency,
                     remainingEmergencyPasses = remainingPasses
@@ -1077,9 +1129,19 @@ class SessionEngine(
         }
     }
 
-    private fun computeEffectiveBlockLimitSecLocked(rule: AppRuleEntity?, dailyUsed: Int): Int? {
+    private fun effectiveDailyLimitSecLocked(packageName: String, rule: AppRuleEntity?): Int? {
+        val base = rule?.takeIf { it.isEnabled }?.dailyLimitSec ?: return null
+        val bonus = usageByPkg[packageName]?.bonusDailyLimitSec ?: 0
+        return base + bonus
+    }
+
+    private fun computeEffectiveBlockLimitSecLocked(
+        packageName: String,
+        rule: AppRuleEntity?,
+        dailyUsed: Int
+    ): Int? {
         if (rule == null || !rule.isEnabled) return null
-        val dailyRem = rule.dailyLimitSec?.let { (it - dailyUsed).coerceAtLeast(0) }
+        val dailyRem = effectiveDailyLimitSecLocked(packageName, rule)?.let { (it - dailyUsed).coerceAtLeast(0) }
         val block = rule.sessionBlockSec
         return when {
             block != null && dailyRem != null -> minOf(block, dailyRem)

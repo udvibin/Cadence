@@ -677,10 +677,17 @@ private fun BlockScreen(
                     }
 
                     if (canEmergencyUnlock && remainingPasses > 0) {
+                        val extLabel = formatDurationShort(emergencyExtensionSec)
+                        val passWord = if (remainingPasses == 1) "pass" else "passes"
+                        val holdLabel = if (reason == LockReason.DAILY_LIMIT) {
+                            "Hold 10s for +$extLabel today ($remainingPasses $passWord left)"
+                        } else {
+                            "Hold 10s for +$extLabel ($remainingPasses $passWord left)"
+                        }
                         HoldToUnlockControl(
                             holdDurationMs = 10_000L,
                             accentColor = accent,
-                            label = "Hold 10s for +${formatDurationShort(emergencyExtensionSec)} ($remainingPasses pass${if (remainingPasses == 1) "" else "es"} left)",
+                            label = holdLabel,
                             onCompleted = onEmergencyUnlockConfirmed
                         )
                     }

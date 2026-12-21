@@ -247,7 +247,7 @@ class SessionEngineTest {
     }
 
     @Test
-    fun emergencyUnlockWorksAndIsBlockedInStrictMode() {
+    fun focusModeDisallowsEmergencyUnlockAndOverridesExistingPass() {
         val clock = FakeClock()
         val scheduler = FakeScheduler()
         val cb = RecordingCallback()
@@ -258,34 +258,95 @@ class SessionEngineTest {
             settings = GlobalSettings(
                 lockNowActive = true,
                 strictModeEnabled = false,
-                defaultDailyPasses = 1,
+                defaultDailyPasses = 3,
                 defaultEmergencyExtensionSec = 180
             ),
-            rules = listOf(AppRuleEntity(packageName = ig)),
+            rules = listOf(AppRuleEntity(packageName = ig, sessionBlockSec = 60, cooldownSec = 900)),
             profiles = emptyList(),
             perAppSchedules = emptyList(),
             todayUsage = emptyList(),
-            runtimeStates = emptyList()
+            runtimeStates = listOf(
+                AppRuntimeStateEntity(
+                    packageName = ig,
+                    cooldownUntilEpochMs = clock.epochMs() + 900_000L,
+                    emergencyUnlockUntilEpochMs = clock.epochMs() + 180_000L
+                )
+            )
+        )
+
+        // Focus takes precedence even over an active cooldown emergency pass, and offers zero passes
+        val locked = engine.evaluateLockStatus(ig)
+        assertTrue(locked.isLocked)
+        assertEquals(LockReason.LOCK_NOW, locked.reason)
+        assertFalse(locked.canEmergencyUnlock)
+        assertEquals(0, locked.remainingEmergencyPasses)
+        assertFalse(engine.grantEmergencyUnlock(ig))
+
+        // Watchdog tick during Focus with an active cooldown pass must enforce Focus immediately
+        engine.onForegroundAppChanged(ig)
+        assertEquals(1, cb.locks.size)
+        assertEquals(LockReason.LOCK_NOW, cb.locks[0].second.reason)
+    }
+
+    @Test
+    fun cooldownEmergencyUnlockWorksAndIsBlockedInStrictMode() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        engine.updateDevicePackages(
+            launchable = setOf(ig),
+            safetyExempt = setOf("com.cadence.app")
+        )
+        engine.hydrate(
+            settings = GlobalSettings(
+                lockNowActive = false,
+                strictModeEnabled = false,
+                mindfulPauseEnabled = true,
+                mindfulPauseThreshold = 1,
+                defaultDailyPasses = 1,
+                defaultEmergencyExtensionSec = 180
+            ),
+            rules = listOf(AppRuleEntity(packageName = ig, sessionBlockSec = 60, cooldownSec = 900)),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            todayUsage = listOf(DailyUsageEntity("2026-12-14", ig, openCount = 20)),
+            runtimeStates = listOf(
+                AppRuntimeStateEntity(
+                    packageName = ig,
+                    cooldownUntilEpochMs = clock.epochMs() + 900_000L
+                )
+            )
         )
 
         val locked = engine.evaluateLockStatus(ig)
         assertTrue(locked.isLocked)
-        assertEquals(LockReason.LOCK_NOW, locked.reason)
+        assertEquals(LockReason.COOLDOWN, locked.reason)
         assertTrue(locked.canEmergencyUnlock)
 
-        // Consume the 1 pass -> temporarily unlocked for 3m
+        // Consume the 1 pass -> temporary wall-clock unlock for 3m + suppresses Mindful Pause
         assertTrue(engine.grantEmergencyUnlock(ig))
         assertFalse(engine.evaluateLockStatus(ig).isLocked)
+        engine.onForegroundAppChanged(ig)
+        assertTrue(cb.mindfulPauses.isEmpty())
+        assertTrue(cb.locks.isEmpty())
+
+        clock.advanceSec(1)
+        val banner = engine.getRemainingBannerInfo(ig)
+        assertNotNull(banner)
+        assertEquals(179, banner?.emergencyRemainingSec)
 
         // After 3m, locked again with 0 passes left
-        clock.advanceSec(181)
+        clock.advanceSec(180)
         val relocked = engine.evaluateLockStatus(ig)
         assertTrue(relocked.isLocked)
         assertFalse(relocked.canEmergencyUnlock)
         assertFalse(engine.grantEmergencyUnlock(ig))
 
         // In Strict Mode, emergency unlock is never allowed even with passes available
-        engine.updateSettings(GlobalSettings(lockNowActive = true, strictModeEnabled = true, defaultDailyPasses = 5))
+        engine.updateSettings(GlobalSettings(strictModeEnabled = true, defaultDailyPasses = 5))
         assertFalse(engine.grantEmergencyUnlock(ig))
     }
 
@@ -788,7 +849,8 @@ class SessionEngineTest {
     }
 
     @Test
-    fun emergencyUnlockSuppressesMindfulPauseForEntirePassAndReportsCountdown() {
+    fun dailyLimitEmergencyPassAddsUsageBasedBudgetStacksAndResetsAtMidnight() {
+        // 2026-12-14 14:00:00 UTC
         val clock = FakeClock()
         val scheduler = FakeScheduler()
         val cb = RecordingCallback()
@@ -805,7 +867,7 @@ class SessionEngineTest {
                 mindfulPauseThreshold = 1,
                 mindfulPauseDurationSec = 5,
                 defaultDailyPasses = 2,
-                defaultEmergencyExtensionSec = 180
+                defaultEmergencyExtensionSec = 180 // +3m
             ),
             rules = listOf(
                 AppRuleEntity(
@@ -819,45 +881,105 @@ class SessionEngineTest {
             profiles = emptyList(),
             perAppSchedules = emptyList(),
             todayUsage = listOf(DailyUsageEntity("2026-12-14", ig, totalForegroundSec = 60, openCount = 25)),
-            runtimeStates = emptyList()
+            runtimeStates = listOf(
+                AppRuntimeStateEntity(
+                    packageName = ig,
+                    cooldownUntilEpochMs = clock.epochMs() + 600_000L
+                )
+            )
         )
 
-        // Daily limit already hit -> locked immediately, NO Mindful Pause
+        // Daily limit already hit -> locked with DAILY_LIMIT, passes available
         assertTrue(engine.evaluateLockStatus(ig).isLocked)
         assertEquals(LockReason.DAILY_LIMIT, engine.evaluateLockStatus(ig).reason)
 
-        // User completes 10s hold for emergency pass -> Mindful Pause MUST be suppressed!
+        // Grant pass #1 -> adds +180s to today's effective limit (60 -> 240), clears cooldown, no wall-clock pass
         assertTrue(engine.grantEmergencyUnlock(ig))
+        assertEquals(240, engine.getEffectiveDailyLimitSec(ig))
+        assertEquals(180, engine.getDailyUsage(ig).bonusDailyLimitSec)
+        assertEquals(1, engine.getDailyUsage(ig).emergencyPassesUsed)
+        assertFalse(engine.evaluateLockStatus(ig).isLocked)
+
+        // Immediate return suppresses Mindful Pause (zero double pause) and reports daily remaining (not emergency countdown)
         engine.onForegroundAppChanged(ig)
         assertTrue(cb.mindfulPauses.isEmpty())
         assertTrue(cb.locks.isEmpty())
         assertEquals(25, engine.getDailyUsage(ig).openCount)
+        val startInfo = engine.getRemainingBannerInfo(ig)
+        assertNotNull(startInfo)
+        assertEquals(null, startInfo?.emergencyRemainingSec)
+        assertEquals(180, startInfo?.dailyRemainingSec)
 
-        // Watchdog tick 1s into emergency pass after daily limit MUST NOT re-lock!
-        clock.advanceSec(1)
-        engine.tickActiveSessionIfDue()
-        assertTrue(cb.locks.isEmpty())
-
-        // Banner info exposes live emergency pass remaining seconds
-        val info = engine.getRemainingBannerInfo(ig)
-        assertNotNull(info)
-        assertEquals(179, info?.emergencyRemainingSec)
-
-        // Leave app & return mid-pass -> STILL no Mindful Pause and NO re-lock!
-        clock.advanceSec(59)
+        // Use 60s (1 block completes -> cooldown is fine, or leave early for 5m > 3m extension!)
+        clock.advanceSec(45)
         engine.onForegroundAppChanged("com.android.launcher")
-        clock.advanceSec(10)
-        engine.onForegroundAppChanged(ig)
-        engine.tickActiveSessionIfDue()
-        assertTrue(cb.mindfulPauses.isEmpty())
-        assertTrue(cb.locks.isEmpty())
+        assertEquals(105, engine.getDailyUsage(ig).totalForegroundSec)
 
-        // After emergency pass expires -> re-locks cleanly
-        clock.advanceSec(115)
+        // Stay away for 5 minutes (longer than the 3m extension!) -> unused 135s MUST still be available!
+        clock.advanceSec(300)
+        assertFalse(engine.evaluateLockStatus(ig).isLocked)
+        val afterAway = engine.getRemainingBannerInfo(ig)
+        assertEquals(135, afterAway?.dailyRemainingSec)
+        assertEquals(null, afterAway?.emergencyRemainingSec)
+
+        // Return 5 minutes later -> normal Mindful Pause triggers on fresh open (was only suppressed right after pass)
+        engine.onForegroundAppChanged(ig)
+        assertEquals(1, cb.mindfulPauses.size)
+        engine.approveMindfulPause(ig)
+        engine.onForegroundAppChanged("com.cadence.app")
+        engine.onForegroundAppChanged(ig)
+        assertEquals(1, cb.mindfulPauses.size)
+
+        // Consume remaining 135s -> re-locks with DAILY_LIMIT showing updated 4m total
+        clock.advanceSec(135)
         engine.tickActiveSessionIfDue()
+        val relocked = engine.evaluateLockStatus(ig)
+        assertTrue(relocked.isLocked)
+        assertEquals(LockReason.DAILY_LIMIT, relocked.reason)
+        assertTrue(relocked.detailLabel.contains("4m"))
+        assertEquals(1, relocked.remainingEmergencyPasses)
+
+        // Stack pass #2 -> bonus becomes 360s, effective daily limit 420s (7m)
+        assertTrue(engine.grantEmergencyUnlock(ig))
+        assertEquals(360, engine.getDailyUsage(ig).bonusDailyLimitSec)
+        assertEquals(420, engine.getEffectiveDailyLimitSec(ig))
+        assertEquals(2, engine.getDailyUsage(ig).emergencyPassesUsed)
+        assertFalse(engine.evaluateLockStatus(ig).isLocked)
+
+        // Midnight rollover resets bonus back to 0 -> effective daily limit returns to base 60s
+        clock.advanceSec(11 * 60 * 60)
+        engine.onClockOrDateChanged()
+        assertEquals(60, engine.getEffectiveDailyLimitSec(ig))
+        assertEquals(0, engine.getDailyUsage(ig).bonusDailyLimitSec)
+        assertEquals(0, engine.getDailyUsage(ig).emergencyPassesUsed)
+    }
+
+    @Test
+    fun dailyLimitEmergencyPassGivesFullExtensionEvenWhenUsedExceedsBaseLimit() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler()
+        val cb = RecordingCallback()
+        val engine = SessionEngine(clock, scheduler, cb)
+
+        val ig = "com.instagram.android"
+        engine.hydrate(
+            settings = GlobalSettings(
+                defaultDailyPasses = 1,
+                defaultEmergencyExtensionSec = 180
+            ),
+            rules = listOf(AppRuleEntity(packageName = ig, dailyLimitSec = 3600, sessionBlockSec = 300, cooldownSec = 600)),
+            profiles = emptyList(),
+            perAppSchedules = emptyList(),
+            // Seeded usage was already 3720s (2m over the 1h limit)
+            todayUsage = listOf(DailyUsageEntity("2026-12-14", ig, totalForegroundSec = 3720)),
+            runtimeStates = emptyList()
+        )
+
         assertTrue(engine.evaluateLockStatus(ig).isLocked)
-        assertEquals(1, cb.locks.size)
-        assertEquals(LockReason.DAILY_LIMIT, cb.locks[0].second.reason)
+        assertTrue(engine.grantEmergencyUnlock(ig))
+        assertEquals(3900, engine.getEffectiveDailyLimitSec(ig))
+        assertEquals(300, engine.getDailyUsage(ig).bonusDailyLimitSec)
+        assertEquals(180, engine.getRemainingBannerInfo(ig)?.dailyRemainingSec)
     }
 
     @Test
